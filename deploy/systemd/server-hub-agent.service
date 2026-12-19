@@ -1,0 +1,21 @@
+[Unit]
+Description=server-hub Monitoring Agent (system mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sysmon
+Group=sysmon
+ExecStart=/usr/local/bin/server-hub-agent run --config /etc/server-hub/agent.yaml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/server-hub
+ReadOnlyPaths=/etc/server-hub
+
+[Install]
+WantedBy=multi-user.target

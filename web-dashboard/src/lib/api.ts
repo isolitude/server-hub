@@ -1,0 +1,458 @@
+export type NodeStatus = 'online' | 'offline' | 'plugin_error' | 'stale' | 'unavailable';
+export type HistoryRange = '15m' | '6h' | '24h' | '7d' | '30d';
+
+export interface MountMetric {
+  mountpoint: string;
+  device: string;
+  fstype: string;
+  total_bytes: number;
+  used_bytes: number;
+  used_percent: number;
+}
+
+export interface NetMetric {
+  interface: string;
+  rx_bytes: number;
+  tx_bytes: number;
+  rx_bytes_per_s: number;
+  tx_bytes_per_s: number;
+}
+
+export interface SysMetrics {
+  cpu_percent: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  mem_total: number;
+  mem_used: number;
+  mem_percent: number;
+  swap_total: number;
+  swap_used: number;
+  uptime_sec: number;
+  mounts?: MountMetric[];
+  networks?: NetMetric[];
+  hostname?: string;
+  kernel?: string;
+  os_pretty_name?: string;
+}
+
+export interface GPUProcessSummary {
+  pid: number;
+  comm: string;
+  used_mem_mib: number;
+  runtime_sec: number;
+  username?: string;
+  visibility: 'visible' | 'hidden';
+}
+
+export interface GPUMetric {
+  uuid: string;
+  name: string;
+  util_percent: number;
+  mem_total_mib: number;
+  mem_used_mib: number;
+  temp_c: number;
+  power_w: number;
+  power_limit_w: number;
+  processes?: GPUProcessSummary[];
+}
+
+export interface DiskSMARTMetric {
+  device: string;
+  model?: string;
+  device_type?: string;
+  state: 'active' | 'standby' | 'error';
+  standby_safe: boolean;
+  health_passed?: boolean;
+  temp_c?: number;
+  power_on_hours?: number;
+  last_success_at?: number;
+  error?: string;
+}
+
+export interface RAIDArrayMetric {
+  name: string;
+  level: string;
+  state: string;
+  active_disks: number;
+  total_disks: number;
+  sync_action?: string;
+}
+
+export interface ZFSPoolMetric {
+  name: string;
+  size_bytes: number;
+  alloc_bytes: number;
+  free_bytes: number;
+  health: string;
+}
+
+export interface NASMetrics {
+  smart_status: string;
+  smart_collected_at?: number;
+  disks?: DiskSMARTMetric[];
+  raid_arrays?: RAIDArrayMetric[];
+  zfs_pools?: ZFSPoolMetric[];
+}
+
+export interface DockerContainerSummary {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  created: number;
+  restart_count?: number;
+  cpu_percent?: number;
+  mem_usage_bytes?: number;
+  mem_limit_bytes?: number;
+}
+
+export interface DockerMetrics {
+  containers?: DockerContainerSummary[];
+}
+
+export interface PluginState {
+  status: string;
+  message?: string;
+  collected_at?: number;
+}
+
+export interface TelemetryReport {
+  protocol_version: number;
+  node_id: string;
+  timestamp: number;
+  sys?: SysMetrics;
+  gpus?: GPUMetric[];
+  nas?: NASMetrics;
+  docker?: DockerMetrics;
+  plugins?: Record<string, PluginState>;
+}
+
+export interface NodeView {
+  id: string;
+  name: string;
+  group_name: string;
+  public_key: string;
+  ssh_mode: 'disabled' | 'direct_tcp' | 'agent_tunnel';
+  ssh_username?: string;
+  ssh_target_host?: string;
+  ssh_target_port?: number;
+  hostname: string;
+  os: string;
+  arch: string;
+  agent_version: string;
+  created_at: number;
+  last_seen_at: number;
+  revoked_at?: number;
+  status: NodeStatus;
+  latest?: TelemetryReport;
+}
+
+export interface SeriesPoint {
+  timestamp: number;
+  cpu_percent?: number;
+  mem_percent?: number;
+  net_rx_per_s?: number;
+  net_tx_per_s?: number;
+  // Multi-stat fields for 1m/5m SQLite aggregated history
+  cpu_min?: number;
+  cpu_max?: number;
+  cpu_avg?: number;
+  mem_min?: number;
+  mem_max?: number;
+  mem_avg?: number;
+  net_rx_avg?: number;
+  net_tx_avg?: number;
+  sample_count?: number;
+}
+
+export interface SeriesResponse {
+  node_id: string;
+  range: HistoryRange;
+  granularity: 'raw' | '1m' | '5m';
+  points: SeriesPoint[];
+}
+
+export interface SilenceWindow {
+  id: number;
+  node_id: string;
+  reason: string;
+  start_at: number;
+  end_at: number;
+  created_by: string;
+  created_at: number;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  timestamp: number;
+  actor: string;
+  action: string;
+  target: string;
+  detail: string;
+}
+
+export interface AuthStatus {
+  initialized: boolean;
+  authenticated: boolean;
+  has_passkey?: boolean;
+}
+
+export interface RegTokenResponse {
+  token: string;
+  name: string;
+  group_name: string;
+  expires_at: number;
+}
+
+async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export const api = {
+  authStatus: () => requestJSON<AuthStatus>('/api/auth/status'),
+  bootstrapBegin: (payload: { bootstrap_secret: string; username: string; password: string }) =>
+    requestJSON<{
+      pending_id: string;
+      challenge: string;
+      username: string;
+      terminal_url: string;
+    }>('/api/auth/bootstrap/begin', { method: 'POST', body: JSON.stringify(payload) }),
+  loginBegin: (payload: { username: string; password: string }) =>
+    requestJSON<{
+      login_id: string;
+      challenge: string;
+      allow_credentials: string[];
+      terminal_url: string;
+    }>('/api/auth/login/begin', { method: 'POST', body: JSON.stringify(payload) }),
+  exchangeAuthCode: (exchange_code: string) =>
+    requestJSON<{ username: string }>('/api/auth/session/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ exchange_code }),
+    }),
+  loginRecovery: (payload: { username: string; password: string; recovery_code: string }) =>
+    requestJSON<{ username: string; used_recovery: boolean }>('/api/auth/login/recovery', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  recoveryResetBegin: (password: string) =>
+    requestJSON<{
+      reset_id: string;
+      challenge: string;
+      username: string;
+      terminal_url: string;
+    }>('/api/auth/recovery-reset/begin', { method: 'POST', body: JSON.stringify({ password }) }),
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    requestJSON<{ status: string; relogin_required: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () => requestJSON<{ status: string }>('/api/auth/logout', { method: 'POST' }),
+  revokeAllSessions: () =>
+    requestJSON<{ status: string }>('/api/auth/sessions/revoke-all', { method: 'POST' }),
+  uiConfig: () => requestJSON<{ terminal_url: string }>('/api/config/ui'),
+  listNodes: () => requestJSON<{ nodes: NodeView[] }>('/api/nodes'),
+  getNodeSeries: (id: string, range: HistoryRange = '15m') =>
+    requestJSON<SeriesResponse>(
+      `/api/nodes/${encodeURIComponent(id)}/series?range=${encodeURIComponent(range)}`,
+    ),
+  updateNodeSSHConfig: (
+    id: string,
+    payload: {
+      ssh_mode: 'disabled' | 'direct_tcp' | 'agent_tunnel';
+      ssh_username: string;
+      ssh_target_host: string;
+      ssh_target_port: number;
+    },
+  ) =>
+    requestJSON<{ status: string }>(`/api/nodes/${encodeURIComponent(id)}/ssh-config`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  createRelayTicket: (id: string) =>
+    requestJSON<{
+      ticket: string;
+      node_id: string;
+      mode: string;
+      expires_at: number;
+      identity_token?: string;
+    }>(`/api/nodes/${encodeURIComponent(id)}/relay-ticket`, { method: 'POST' }),
+  createRegToken: (name: string, group_name: string) =>
+    requestJSON<RegTokenResponse>('/api/nodes/registration-tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name, group_name }),
+    }),
+  revokeNode: (id: string) =>
+    requestJSON<{ status: string }>(`/api/nodes/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+    }),
+  listSilences: () => requestJSON<{ silences: SilenceWindow[] }>('/api/silences'),
+  createSilence: (payload: { node_id: string; reason: string; duration_min: number }) =>
+    requestJSON<{ id: number; start_at: number; end_at: number }>('/api/silences', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteSilence: (id: number) =>
+    requestJSON<{ status: string }>(`/api/silences/${id}`, { method: 'DELETE' }),
+  listAudit: () => requestJSON<{ logs: AuditLogEntry[] }>('/api/audit'),
+};
+
+export interface TerminalLaunchHints {
+  sshMode?: string;
+  sshUsername?: string;
+  sshHost?: string;
+  sshPort?: number;
+  hubOrigin?: string;
+  relayTicket?: string;
+  ticketExpiresAt?: number;
+  identityToken?: string;
+}
+
+export function buildTerminalFlowURL(
+  terminalBaseURL: string,
+  flow: 'bootstrap' | 'login' | 'recovery_reset',
+  fragmentParams: Record<string, string | undefined>,
+): string | null {
+  const base = terminalBaseURL.trim();
+  if (!base) return null;
+  try {
+    const u = new URL(base);
+    u.search = '';
+    u.hash = '';
+    u.searchParams.set('flow', flow);
+    const frag = new URLSearchParams();
+    for (const [k, v] of Object.entries(fragmentParams)) {
+      if (v && v.trim()) frag.set(k, v.trim());
+    }
+    const fragStr = frag.toString();
+    if (fragStr) u.hash = fragStr;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function buildTrustedTerminalURL(
+  terminalBaseURL: string,
+  nodeId: string,
+  hints?: TerminalLaunchHints,
+): string | null {
+  const base = terminalBaseURL.trim();
+  if (!base || !nodeId.trim()) return null;
+  try {
+    const u = new URL(base);
+    u.search = '';
+    u.hash = '';
+    // Only non-sensitive node_id goes in query string.
+    u.searchParams.set('node_id', nodeId.trim());
+    if (hints) {
+      const frag = new URLSearchParams();
+      if (hints.sshUsername?.trim()) frag.set('user', hints.sshUsername.trim());
+      if (hints.sshMode === 'direct_tcp' || hints.sshMode === 'agent_tunnel') {
+        frag.set('mode', hints.sshMode);
+      }
+      if (hints.sshHost?.trim()) frag.set('host', hints.sshHost.trim());
+      if (hints.sshPort && hints.sshPort > 0 && hints.sshPort <= 65535) {
+        frag.set('port', String(hints.sshPort));
+      }
+      if (hints.hubOrigin?.trim()) frag.set('hub', hints.hubOrigin.trim());
+      if (hints.relayTicket?.trim()) frag.set('ticket', hints.relayTicket.trim());
+      if (hints.ticketExpiresAt && hints.ticketExpiresAt > 0) {
+        frag.set('ticket_exp', String(Math.floor(hints.ticketExpiresAt)));
+      }
+      if (hints.identityToken?.trim()) frag.set('id_token', hints.identityToken.trim());
+      const fragStr = frag.toString();
+      if (fragStr) u.hash = fragStr;
+    }
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
+}
+
+export function formatRate(bytesPerSec: number): string {
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+export function formatDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0s';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m`;
+  return `${Math.floor(sec)}s`;
+}
+
+export function connectDashboardWS(
+  onSnapshot: (nodes: NodeView[]) => void,
+  onState: (state: 'connected' | 'reconnecting' | 'closed') => void,
+): () => void {
+  let stopped = false;
+  let ws: WebSocket | null = null;
+  let timer: number | null = null;
+  let attempt = 0;
+
+  const open = () => {
+    if (stopped) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${window.location.host}/api/dashboard/ws`);
+    ws.onopen = () => {
+      attempt = 0;
+      onState('connected');
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as { type?: string; nodes?: NodeView[] };
+        if (msg.type === 'cluster_snapshot' && Array.isArray(msg.nodes)) {
+          onSnapshot(msg.nodes);
+        }
+      } catch {
+        // Ignore malformed frame.
+      }
+    };
+    ws.onclose = () => {
+      if (stopped) {
+        onState('closed');
+        return;
+      }
+      onState('reconnecting');
+      const delay = Math.min(15_000, 1000 * 2 ** Math.min(attempt, 4));
+      attempt++;
+      timer = window.setTimeout(open, delay);
+    };
+  };
+
+  open();
+  return () => {
+    stopped = true;
+    if (timer !== null) window.clearTimeout(timer);
+    ws?.close();
+  };
+}

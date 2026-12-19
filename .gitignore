@@ -1,0 +1,29 @@
+# Binaries & build outputs
+/bin/
+/dist/
+*.wasm
+*.exe
+
+# Local secrets & runtime state
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.pem
+*.sig
+.env
+.env.local
+config.local.yaml
+
+# Frontend
+node_modules/
+web-dashboard/dist/
+web-terminal/dist/
+web-terminal/public/wasm_exec.js
+internal/hub/webui/dist/*
+!internal/hub/webui/dist/.gitkeep
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/

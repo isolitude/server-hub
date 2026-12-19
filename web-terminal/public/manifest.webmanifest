@@ -1,0 +1,17 @@
+{
+  "name": "server-hub Trusted WebSSH",
+  "short_name": "WebSSH",
+  "description": "Standalone zero-trust end-to-end encrypted WebSSH client (Route B)",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

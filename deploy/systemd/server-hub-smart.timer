@@ -1,0 +1,11 @@
+[Unit]
+Description=Run server-hub offline SMART collector every 20 minutes
+
+[Timer]
+OnBootSec=2m
+OnUnitActiveSec=20m
+RandomizedDelaySec=60s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

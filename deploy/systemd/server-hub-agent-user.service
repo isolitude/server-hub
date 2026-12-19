@@ -1,0 +1,13 @@
+[Unit]
+Description=server-hub Monitoring Agent (rootless user mode, no SMART privileges)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/server-hub-agent run --config %h/.config/server-hub/agent.yaml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

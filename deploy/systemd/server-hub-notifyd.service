@@ -1,0 +1,21 @@
+[Unit]
+Description=server-hub Independent Notify Gateway & Hub Watchdog (Cloud Server B)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=notifyd
+Group=notifyd
+ExecStart=/usr/local/bin/server-hub-notifyd --config /etc/server-hub-notify/config.yaml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/etc/server-hub-notify
+InaccessiblePaths=/srv/web-terminal /etc/nginx
+
+[Install]
+WantedBy=multi-user.target

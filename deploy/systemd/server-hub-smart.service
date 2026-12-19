@@ -1,0 +1,15 @@
+[Unit]
+Description=server-hub Offline SMART Disk Collector (no network)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/server-hub-smart-collector --config /etc/server-hub/smart-collector.yaml --output /run/server-hub/smart.json
+PrivateNetwork=true
+NoNewPrivileges=true
+ProtectHome=true
+RuntimeDirectory=server-hub
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ReadOnlyPaths=/etc/server-hub

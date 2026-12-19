@@ -1,0 +1,21 @@
+[Unit]
+Description=server-hub Monitoring Hub (Cloud Server A)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=serverhub
+Group=serverhub
+ExecStart=/usr/local/bin/server-hub --listen 127.0.0.1:8080 --data-dir /var/lib/server-hub-hub --terminal-url https://ssh.example.com
+EnvironmentFile=-/etc/server-hub-hub/hub.env
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/server-hub-hub
+
+[Install]
+WantedBy=multi-user.target
