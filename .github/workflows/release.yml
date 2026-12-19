@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and release (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Resolve release version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.tag }}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          case "$VERSION" in
+            v*) ;;
+            *)
+              echo "::error::Release tag must start with 'v' (got: $VERSION)"
+              exit 1
+              ;;
+          esac
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building release $VERSION"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.version.outputs.value }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: |
+            web-dashboard/pnpm-lock.yaml
+            web-terminal/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: |
+          (cd web-dashboard && pnpm install --frozen-lockfile)
+          (cd web-terminal && pnpm install --frozen-lockfile)
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+
+      - name: Verify embedded release public key
+        run: |
+          test -f deploy/release/release.pub || { echo "::error::deploy/release/release.pub is missing"; exit 1; }
+          PUBKEY=$(grep -m1 '^RW' deploy/release/release.pub)
+          test -n "$PUBKEY" || { echo "::error::No RW... Ed25519 public key found in deploy/release/release.pub"; exit 1; }
+          echo "Embedding release public key: $PUBKEY"
+
+      - name: Build and package multi-arch release artifacts
+        run: make package-release RELEASE_ARCHES="amd64 arm64"
+
+      - name: Sign release manifest
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::GitHub Secret MINISIGN_SECRET_KEY is not set"
+            exit 1
+          fi
+          KEYFILE="$(mktemp "$RUNNER_TEMP/release-XXXXXX.key")"
+          trap 'rm -f "$KEYFILE"' EXIT
+          chmod 600 "$KEYFILE"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEYFILE"
+
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${VERSION}"
+          ./deploy/release/sign-manifest.sh \
+            --version "$VERSION" \
+            --dir ./dist/release \
+            --base-url "$BASE_URL" \
+            --seckey "$KEYFILE"
+
+          minisign -V \
+            -p deploy/release/release.pub \
+            -m ./dist/release/manifest.json \
+            -x ./dist/release/manifest.json.sig
+
+      - name: List release artifacts
+        run: |
+          ls -lh ./dist/release
+          cat ./dist/release/manifest.json
+
+      - name: Publish GitHub Release
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" ./dist/release/* --clobber
+          else
+            gh release create "$VERSION" ./dist/release/* \
+              --title "$VERSION" \
+              --generate-notes \
+              --verify-tag
+          fi
