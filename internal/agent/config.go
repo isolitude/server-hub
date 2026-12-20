@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const AgentVersion = "v0.2.1"
+const AgentVersion = "v0.2.2"
 
 // Config holds local-authoritative agent configuration.
 // Hub cannot remotely override enable_ssh_tunnel, allow_gpu_cmdline, or authorized devices.
