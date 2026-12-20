@@ -132,6 +132,7 @@ func defaultRunCmd(name string, args []string, stdin string, asUser string) erro
 		if err != nil {
 			return err
 		}
+		cmd.Dir = "/"
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: &syscall.Credential{
 				Uid: uint32(uid),
@@ -362,7 +363,7 @@ func runInteractiveClientInstall(env interactiveEnv, prefilledSource string) err
 
 	regStatePath := agentPaths.statePath
 	if mode == "system" && env.RootPrefix != "" {
-		regStatePath = filepath.Join(env.RootPrefix, strings.TrimPrefix(agentPaths.statePath, "/"))
+		regStatePath = joinRoot(env.RootPrefix, agentPaths.statePath)
 	}
 	cfgExists := existsFile(agentPaths.configPath)
 	regExists := existsFile(regStatePath)
@@ -545,7 +546,7 @@ func runInteractiveClientInstall(env interactiveEnv, prefilledSource string) err
 		if err := installArtifactWithManifest(smartOpts, manifest, smartPaths, nil, false); err != nil {
 			return err
 		}
-		smartCfgPath := filepath.Join(env.RootPrefix, "etc/server-hub/smart-collector.yaml")
+		smartCfgPath := joinRoot(env.RootPrefix, "/etc/server-hub/smart-collector.yaml")
 		if overwriteConfig || !existsFile(smartCfgPath) {
 			if err := atomicWriteFile(smartCfgPath, []byte(renderSmartCollectorConfig(allowUSBBridges)), 0644); err != nil {
 				return fmt.Errorf("write smart-collector.yaml: %w", err)
@@ -565,7 +566,7 @@ func runInteractiveClientInstall(env interactiveEnv, prefilledSource string) err
 		_, _ = fmt.Fprintf(env.Out, "已写入只读代理模板 -> %s\n", composePath)
 		if runDockerCompose && env.RunCmd != nil {
 			if err := env.RunCmd("docker", []string{"compose", "-f", composePath, "up", "-d"}, "", ""); err != nil {
-				_, _ = fmt.Fprintf(env.Out, "警告: 启动 docker-socket-proxy 失败 (%v)，请手动执行 docker compose -f %s up -d。\n", err, composePath)
+				_, _ = fmt.Fprintf(env.Out, "警告: 启动 docker-socket-proxy 失败 (%v)。如已存在同名旧容器，可先执行 docker rm -f server-hub-docker-ro，再执行 docker compose -f %s up -d。\n", err, composePath)
 			}
 		}
 	}

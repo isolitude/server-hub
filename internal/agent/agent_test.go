@@ -249,3 +249,23 @@ func TestCollectReportOmitsUnconfiguredNASDisk(t *testing.T) {
 		t.Fatalf("expected nas_disk unavailable when plugin enabled without SMART, got exists=%t state=%+v", exists, st)
 	}
 }
+
+func TestRegisterSurfacesConfigLoadError(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "agent.yaml")
+	if err := os.WriteFile(cfgPath, []byte(":\n  - [invalid yaml"), 0600); err != nil {
+		t.Fatalf("write invalid yaml: %v", err)
+	}
+	_, err := Register(context.Background(), RegisterOptions{
+		HubURL:            "http://127.0.0.1:19999",
+		ConfigPath:        cfgPath,
+		Token:             "reg_test_tok",
+		AllowInsecureHTTP: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "load config") {
+		t.Fatalf("expected Register to surface load config error, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "identity.key")); !os.IsNotExist(statErr) {
+		t.Fatalf("Register must not fall back to creating identity.key when LoadConfig fails")
+	}
+}

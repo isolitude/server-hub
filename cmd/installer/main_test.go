@@ -515,3 +515,70 @@ func TestInteractiveClientInstallerSystemUserAndUpgrade(t *testing.T) {
 		t.Fatalf("smart-collector must not be installed in user mode")
 	}
 }
+
+func TestResolvePathsSystemAndWebTerminalAbsolute(t *testing.T) {
+	// RootPrefix == "" must always yield absolute paths, never CWD-relative paths.
+	agentPaths, err := resolvePaths(installOptions{Mode: "system", Artifact: "server-hub-agent"})
+	if err != nil {
+		t.Fatalf("resolvePaths system agent: %v", err)
+	}
+	if agentPaths.binPath != "/usr/local/bin/server-hub-agent" ||
+		agentPaths.configDir != "/etc/server-hub" ||
+		agentPaths.configPath != "/etc/server-hub/agent.yaml" ||
+		agentPaths.stateDir != "/var/lib/server-hub" ||
+		agentPaths.versionPath != "/etc/server-hub/installed.version" ||
+		agentPaths.unitPath != "/etc/systemd/system/server-hub-agent.service" {
+		t.Fatalf("unexpected absolute agent paths: %+v", agentPaths)
+	}
+	unit := renderSystemdUnit(agentPaths, "system", "server-hub-agent")
+	if !strings.Contains(unit, "ExecStart=/usr/local/bin/server-hub-agent run --config /etc/server-hub/agent.yaml") {
+		t.Fatalf("unexpected systemd unit:\n%s", unit)
+	}
+
+	smartPaths, err := resolvePaths(installOptions{Mode: "system", Artifact: "server-hub-smart-collector"})
+	if err != nil {
+		t.Fatalf("resolvePaths smart-collector: %v", err)
+	}
+	if smartPaths.binPath != "/usr/local/bin/server-hub-smart-collector" ||
+		smartPaths.unitPath != "/etc/systemd/system/server-hub-smart.service" ||
+		smartPaths.timerPath != "/etc/systemd/system/server-hub-smart.timer" {
+		t.Fatalf("unexpected absolute smart paths: %+v", smartPaths)
+	}
+	if got := joinRoot("", "/etc/server-hub/smart-collector.yaml"); got != "/etc/server-hub/smart-collector.yaml" {
+		t.Fatalf("unexpected smart-collector.yaml path: %q", got)
+	}
+
+	webPaths, err := resolvePaths(installOptions{Mode: "web-terminal"})
+	if err != nil {
+		t.Fatalf("resolvePaths web-terminal: %v", err)
+	}
+	if webPaths.webRoot != "/srv/web-terminal" ||
+		webPaths.configDir != "/etc/server-hub" ||
+		webPaths.versionPath != "/etc/server-hub/web-terminal.version" {
+		t.Fatalf("unexpected absolute web-terminal paths: %+v", webPaths)
+	}
+
+	// Non-empty RootPrefix must keep all paths under RootPrefix.
+	stage := "/tmp/stage"
+	stagedAgent, err := resolvePaths(installOptions{Mode: "system", Artifact: "server-hub-agent", RootPrefix: stage})
+	if err != nil {
+		t.Fatalf("resolvePaths staged agent: %v", err)
+	}
+	for _, p := range []string{stagedAgent.binPath, stagedAgent.configDir, stagedAgent.configPath, stagedAgent.stateDir, stagedAgent.versionPath, stagedAgent.unitPath} {
+		if !strings.HasPrefix(p, stage+"/") {
+			t.Fatalf("expected path %q under prefix %q", p, stage)
+		}
+	}
+	stagedWeb, err := resolvePaths(installOptions{Mode: "web-terminal", RootPrefix: stage})
+	if err != nil {
+		t.Fatalf("resolvePaths staged web-terminal: %v", err)
+	}
+	for _, p := range []string{stagedWeb.webRoot, stagedWeb.configDir, stagedWeb.versionPath} {
+		if !strings.HasPrefix(p, stage+"/") {
+			t.Fatalf("expected path %q under prefix %q", p, stage)
+		}
+	}
+	if got := joinRoot(stage, "/etc/server-hub/smart-collector.yaml"); got != "/tmp/stage/etc/server-hub/smart-collector.yaml" {
+		t.Fatalf("unexpected staged smart-collector.yaml path: %q", got)
+	}
+}

@@ -89,6 +89,14 @@ func versionFileName(artifact string) string {
 	return "installed-" + strings.TrimPrefix(artifact, "server-hub-") + ".version"
 }
 
+func joinRoot(rootPrefix, absPath string) string {
+	cleanAbs := "/" + strings.TrimPrefix(filepath.Clean("/"+absPath), "/")
+	if strings.TrimSpace(rootPrefix) == "" {
+		return cleanAbs
+	}
+	return filepath.Join(rootPrefix, strings.TrimPrefix(cleanAbs, "/"))
+}
+
 func resolvePaths(opts installOptions) (installPaths, error) {
 	switch opts.Mode {
 	case "system":
@@ -97,16 +105,16 @@ func resolvePaths(opts installOptions) (installPaths, error) {
 		timerPath := ""
 		if opts.Artifact == "server-hub-smart-collector" {
 			unitName = "server-hub-smart.service"
-			timerPath = filepath.Join(prefix, "etc/systemd/system/server-hub-smart.timer")
+			timerPath = joinRoot(prefix, "/etc/systemd/system/server-hub-smart.timer")
 		}
 		return installPaths{
-			binPath:     filepath.Join(prefix, "usr/local/bin", opts.Artifact),
-			configDir:   filepath.Join(prefix, "etc/server-hub"),
-			configPath:  filepath.Join(prefix, "etc/server-hub/agent.yaml"),
-			stateDir:    filepath.Join(prefix, "var/lib/server-hub"),
+			binPath:     joinRoot(prefix, filepath.Join("/usr/local/bin", opts.Artifact)),
+			configDir:   joinRoot(prefix, "/etc/server-hub"),
+			configPath:  joinRoot(prefix, "/etc/server-hub/agent.yaml"),
+			stateDir:    joinRoot(prefix, "/var/lib/server-hub"),
 			statePath:   "/var/lib/server-hub/registration.json",
-			versionPath: filepath.Join(prefix, "etc/server-hub", versionFileName(opts.Artifact)),
-			unitPath:    filepath.Join(prefix, "etc/systemd/system", unitName),
+			versionPath: joinRoot(prefix, filepath.Join("/etc/server-hub", versionFileName(opts.Artifact))),
+			unitPath:    joinRoot(prefix, filepath.Join("/etc/systemd/system", unitName)),
 			timerPath:   timerPath,
 			keyPath:     "/var/lib/server-hub/identity.key",
 			smartAvail:  true,
@@ -135,13 +143,13 @@ func resolvePaths(opts installOptions) (installPaths, error) {
 		prefix := opts.RootPrefix
 		webRoot := opts.WebRoot
 		if webRoot == "" {
-			webRoot = filepath.Join(prefix, "srv/web-terminal")
+			webRoot = joinRoot(prefix, "/srv/web-terminal")
 		} else if prefix != "" && !strings.HasPrefix(webRoot, prefix) {
-			webRoot = filepath.Join(prefix, strings.TrimPrefix(webRoot, "/"))
+			webRoot = joinRoot(prefix, webRoot)
 		}
 		return installPaths{
-			configDir:   filepath.Join(prefix, "etc/server-hub"),
-			versionPath: filepath.Join(prefix, "etc/server-hub/web-terminal.version"),
+			configDir:   joinRoot(prefix, "/etc/server-hub"),
+			versionPath: joinRoot(prefix, "/etc/server-hub/web-terminal.version"),
 			webRoot:     webRoot,
 		}, nil
 	default:

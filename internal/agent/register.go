@@ -132,6 +132,9 @@ func Register(ctx context.Context, opts RegisterOptions) (*proto.RegisterRespons
 	}
 
 	existingCfg, cfgErr := LoadConfig(opts.ConfigPath)
+	if cfgErr != nil && !errors.Is(cfgErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("load config %q: %w", opts.ConfigPath, cfgErr)
+	}
 	allowInsecure := opts.AllowInsecureHTTP || (cfgErr == nil && existingCfg.AllowInsecureHTTP)
 	if _, err := ValidateHubURL(opts.HubURL, allowInsecure); err != nil {
 		return nil, err
