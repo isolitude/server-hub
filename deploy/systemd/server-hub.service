@@ -7,8 +7,7 @@ Wants=network-online.target
 Type=simple
 User=serverhub
 Group=serverhub
-ExecStart=/usr/local/bin/server-hub --listen 127.0.0.1:8080 --data-dir /var/lib/server-hub-hub --terminal-url https://ssh.example.com
-EnvironmentFile=-/etc/server-hub-hub/hub.env
+ExecStart=/usr/local/bin/server-hub --config /etc/server-hub-hub/config.yaml
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
@@ -16,6 +15,7 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/var/lib/server-hub-hub
+ReadOnlyPaths=/etc/server-hub-hub
 
 [Install]
 WantedBy=multi-user.target

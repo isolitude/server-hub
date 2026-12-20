@@ -11,6 +11,7 @@ import {
   listHostKeys,
   saveHostKey,
 } from './lib/hostKeyStore';
+import { parseConfigYAML } from './lib/configYaml';
 import { isLoopbackHost, normalizeHttpOrigin, parseUntrustedUrlHints } from './lib/urlHints';
 import { formatFallbackTitle, sanitizeTerminalTitle } from './lib/terminalTitle';
 import { loadServerHubSSH } from './lib/wasmLoader';
@@ -71,13 +72,14 @@ export function App() {
     }
   }, []);
 
-  // Load read-only static /config.json hosted on Cloud Server B (if configured).
+  // Load read-only static /config.yaml hosted on Cloud Server B (if configured).
   useEffect(() => {
     let cancelled = false;
-    fetch('/config.json', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((cfg: { hubOrigin?: string } | null) => {
-        if (cancelled || !cfg) return;
+    fetch('/config.yaml', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.text() : null))
+      .then((raw) => {
+        if (cancelled || raw === null) return;
+        const cfg = parseConfigYAML(raw);
         const norm = normalizeHttpOrigin(cfg.hubOrigin);
         if (norm) {
           setStaticHubOrigin(norm);

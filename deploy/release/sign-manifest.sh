@@ -54,6 +54,7 @@ bin_pattern = re.compile(r"^(?P<name>.+)_(?P<os>linux|darwin)_(?P<arch>amd64|arm
 bundle_names = {
     "web-terminal.tar.gz": "web-terminal",
     "systemd-units.tar.gz": "systemd-units",
+    "install-client.sh": "install-client.sh",
 }
 unit_pattern = re.compile(r"^.+\.(service|timer)$")
 

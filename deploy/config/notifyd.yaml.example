@@ -1,0 +1,46 @@
+# server-hub-notifyd (Cloud Server B: Notify Gateway & Hub Watchdog)
+# Target path: /etc/server-hub-notify/config.yaml
+# Permissions: notifyd:notifyd 0600 (or 0400; group/other permissions are rejected)
+
+listen_addr: "127.0.0.1:8090"
+rate_limit_per_min: 20
+dedup_window_sec: 300
+max_body_bytes: 16384
+retry_attempts: 3
+
+# Caller name -> Bearer token (must match notifyd_token in hub config.yaml)
+tokens:
+  hub: "replace-with-shared-random-hex-token"
+
+# Independent Hub health watchdog
+watchdog:
+  enabled: true
+  hub_health_url: "https://monitor.example.com/healthz"
+  interval_sec: 30
+  failure_threshold: 3
+  recovery_threshold: 2
+  timeout_sec: 10
+
+# Optional planned maintenance silence windows (RFC3339 timestamps)
+silence_windows: []
+#  - start: "2026-12-25T02:00:00Z"
+#    end: "2026-12-25T04:00:00Z"
+#    source: "hub"
+
+# Upstream notification channels (enable one or more)
+channels:
+  - type: feishu
+    url: "https://open.feishu.cn/open-apis/bot/v2/hook/replace-me"
+  # - type: dingtalk
+  #   url: "https://oapi.dingtalk.com/robot/send?access_token=replace-me"
+  # - type: wecom
+  #   url: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=replace-me"
+  # - type: telegram
+  #   bot_token: "123456:replace-me"
+  #   chat_id: "replace-me"
+  # - type: webhook
+  #   name: "custom"
+  #   url: "https://hooks.example.com/alert"
+  #   bearer: "optional-bearer-token"
+  #   headers:
+  #     X-Custom-Header: "value"

@@ -161,65 +161,10 @@ func (m *Monitor) runOnce(ctx context.Context) error {
 	}()
 
 	interval := time.Duration(m.cfg.SampleIntervalSec) * time.Second
-	gpuProcInterval := time.Duration(m.cfg.GPUProcIntervalSec) * time.Second
-	slowInterval := time.Duration(m.cfg.SlowIntervalSec) * time.Second
 	var lastGPUProc, lastSlow time.Time
 
 	sendSample := func() error {
-		now := time.Now()
-		report := proto.TelemetryReport{
-			ProtocolVersion: proto.ProtocolVersion,
-			NodeID:          m.cfg.NodeID,
-			Timestamp:       now.Unix(),
-			Plugins:         make(map[string]proto.PluginState),
-		}
-		if m.cfg.HasPlugin("sys") {
-			sm, st := m.sysCol.Collect(connCtx, now)
-			report.Sys = sm
-			report.Plugins["sys"] = st
-		}
-		if m.cfg.HasPlugin("gpu") && m.gpuCol != nil {
-			includeProcs := lastGPUProc.IsZero() || now.Sub(lastGPUProc) >= gpuProcInterval
-			gpus, st := m.gpuCol.Collect(connCtx, includeProcs, now)
-			if includeProcs {
-				lastGPUProc = now
-				m.lastGPUs = gpus
-			} else if len(m.lastGPUs) == len(gpus) {
-				for i := range gpus {
-					if gpus[i].UUID == m.lastGPUs[i].UUID {
-						gpus[i].Processes = m.lastGPUs[i].Processes
-					}
-				}
-			}
-			report.GPUs = gpus
-			report.Plugins["gpu"] = st
-		}
-
-		refreshSlow := lastSlow.IsZero() || now.Sub(lastSlow) >= slowInterval
-		if m.cfg.HasPlugin("nas_disk") && m.nasCol != nil {
-			if refreshSlow {
-				m.lastNAS, m.lastNASSt = m.nasCol.Collect(connCtx, now)
-			}
-			report.NAS = m.lastNAS
-			report.Plugins["nas_disk"] = m.lastNASSt
-		} else if !m.cfg.SmartAvailable {
-			report.Plugins["nas_disk"] = proto.PluginState{
-				Status:  proto.StatusUnavailable,
-				Message: "SMART collector unavailable in rootless user mode",
-			}
-		}
-
-		if m.cfg.HasPlugin("docker") && m.dockerCol != nil {
-			if refreshSlow {
-				m.lastDocker, m.lastDockSt = m.dockerCol.Collect(connCtx, now)
-			}
-			report.Docker = m.lastDocker
-			report.Plugins["docker"] = m.lastDockSt
-		}
-		if refreshSlow {
-			lastSlow = now
-		}
-
+		report := m.collectReport(connCtx, time.Now(), &lastGPUProc, &lastSlow)
 		raw, err := json.Marshal(report)
 		if err != nil {
 			return err
@@ -246,6 +191,59 @@ func (m *Monitor) runOnce(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func (m *Monitor) collectReport(ctx context.Context, now time.Time, lastGPUProc, lastSlow *time.Time) proto.TelemetryReport {
+	gpuProcInterval := time.Duration(m.cfg.GPUProcIntervalSec) * time.Second
+	slowInterval := time.Duration(m.cfg.SlowIntervalSec) * time.Second
+	report := proto.TelemetryReport{
+		ProtocolVersion: proto.ProtocolVersion,
+		NodeID:          m.cfg.NodeID,
+		Timestamp:       now.Unix(),
+		Plugins:         make(map[string]proto.PluginState),
+	}
+	if m.cfg.HasPlugin("sys") {
+		sm, st := m.sysCol.Collect(ctx, now)
+		report.Sys = sm
+		report.Plugins["sys"] = st
+	}
+	if m.cfg.HasPlugin("gpu") && m.gpuCol != nil {
+		includeProcs := lastGPUProc.IsZero() || now.Sub(*lastGPUProc) >= gpuProcInterval
+		gpus, st := m.gpuCol.Collect(ctx, includeProcs, now)
+		if includeProcs {
+			*lastGPUProc = now
+			m.lastGPUs = gpus
+		} else if len(m.lastGPUs) == len(gpus) {
+			for i := range gpus {
+				if gpus[i].UUID == m.lastGPUs[i].UUID {
+					gpus[i].Processes = m.lastGPUs[i].Processes
+				}
+			}
+		}
+		report.GPUs = gpus
+		report.Plugins["gpu"] = st
+	}
+
+	refreshSlow := lastSlow.IsZero() || now.Sub(*lastSlow) >= slowInterval
+	if m.cfg.HasPlugin("nas_disk") && m.nasCol != nil {
+		if refreshSlow {
+			m.lastNAS, m.lastNASSt = m.nasCol.Collect(ctx, now)
+		}
+		report.NAS = m.lastNAS
+		report.Plugins["nas_disk"] = m.lastNASSt
+	}
+
+	if m.cfg.HasPlugin("docker") && m.dockerCol != nil {
+		if refreshSlow {
+			m.lastDocker, m.lastDockSt = m.dockerCol.Collect(ctx, now)
+		}
+		report.Docker = m.lastDocker
+		report.Plugins["docker"] = m.lastDockSt
+	}
+	if refreshSlow {
+		*lastSlow = now
+	}
+	return report
 }
 
 // Run maintains a persistent telemetry connection with jittered exponential backoff (1s -> 30s).

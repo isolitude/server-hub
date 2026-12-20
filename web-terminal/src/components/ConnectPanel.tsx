@@ -697,7 +697,7 @@ export function ConnectPanel({
                       <label className="text-xs font-medium text-slate-300">Hub Origin URL</label>
                       {hubOriginLocked && (
                         <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                          Locked by /config.json
+                          Locked by /config.yaml
                         </span>
                       )}
                     </div>
@@ -716,8 +716,8 @@ export function ConnectPanel({
                     />
                     {hubOriginLocked && !effectiveHubBase && (
                       <p className="text-[11px] text-rose-300">
-                        生产模式未配置固定 Hub Origin，请在服务器 B 部署 /config.json（设置
-                        hubOrigin）或构建时注入 VITE_HUB_ORIGIN。
+                        生产模式未配置固定 Hub Origin，请在服务器 B 部署 /config.yaml（设置
+                        hub_origin）或构建时注入 VITE_HUB_ORIGIN。
                       </p>
                     )}
                   </div>

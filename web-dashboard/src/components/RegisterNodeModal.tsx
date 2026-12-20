@@ -13,7 +13,7 @@ export function RegisterNodeModal({ onClose }: RegisterNodeModalProps) {
   const [name, setName] = useState('');
   const [group, setGroup] = useState('default');
   const [result, setResult] = useState<RegTokenResponse | null>(null);
-  const [copied, setCopied] = useState<'token' | 'cmd' | null>(null);
+  const [copied, setCopied] = useState<'token' | 'install' | 'cmd' | null>(null);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -31,9 +31,10 @@ export function RegisterNodeModal({ onClose }: RegisterNodeModalProps) {
     }
   };
 
+  const interactiveInstallCmd = `curl -fsSL https://github.com/isolitude/server-hub/releases/latest/download/install-client.sh | bash`;
   const registerCmd = `printf '%s' "$REG_TOKEN" | sudo -u sysmon server-hub-agent register --hub ${window.location.origin} --plugins sys,gpu --token-stdin`;
 
-  const copyText = async (text: string, which: 'token' | 'cmd') => {
+  const copyText = async (text: string, which: 'token' | 'install' | 'cmd') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(which);
@@ -102,7 +103,20 @@ export function RegisterNodeModal({ onClose }: RegisterNodeModalProps) {
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between font-medium">
-              <span>目标服务器执行命令（先通过独立发布源验签安装）</span>
+              <span>方式一：统一交互式客户端安装器（推荐，自动检测 GPU / SMART / Docker）</span>
+              <Button variant="ghost" size="sm" onClick={() => copyText(interactiveInstallCmd, 'install')}>
+                {copied === 'install' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                复制
+              </Button>
+            </div>
+            <pre className="overflow-x-auto rounded-lg bg-slate-100 p-2.5 font-mono text-[11px] dark:bg-slate-950">
+              {interactiveInstallCmd}
+            </pre>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between font-medium">
+              <span>方式二：已安装 Agent 后手动注册（stdin 传入凭证）</span>
               <Button variant="ghost" size="sm" onClick={() => copyText(registerCmd, 'cmd')}>
                 {copied === 'cmd' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                 复制

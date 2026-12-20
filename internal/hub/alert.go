@@ -56,6 +56,7 @@ type AlertEngine struct {
 	cfg      AlertConfig
 	store    *Store
 	registry *Registry
+	traffic  *TrafficTracker
 	client   *http.Client
 	nowFn    func() time.Time
 
@@ -63,6 +64,7 @@ type AlertEngine struct {
 	offlineAlert  map[string]bool // notifiedFiring per node
 	gpuStates     map[string]*gpuAlertState
 	gpuVRAMStates map[string]*gpuAlertState
+	trafficStates map[string]TrafficAlertStateRecord
 }
 
 func NewAlertEngine(cfg AlertConfig, store *Store, registry *Registry) *AlertEngine {
@@ -79,6 +81,10 @@ func NewAlertEngine(cfg AlertConfig, store *Store, registry *Registry) *AlertEng
 		cfg.GPUVRAMSustainedFor = defaultGPUVRAMSustained
 	}
 	policy := common.SSRFPolicy{AllowLoopback: cfg.AllowLoopbackNotify}
+	trafficStates, err := store.LoadTrafficAlertStates(context.Background())
+	if err != nil || trafficStates == nil {
+		trafficStates = make(map[string]TrafficAlertStateRecord)
+	}
 	return &AlertEngine{
 		cfg:           cfg,
 		store:         store,
@@ -88,7 +94,14 @@ func NewAlertEngine(cfg AlertConfig, store *Store, registry *Registry) *AlertEng
 		offlineAlert:  make(map[string]bool),
 		gpuStates:     make(map[string]*gpuAlertState),
 		gpuVRAMStates: make(map[string]*gpuAlertState),
+		trafficStates: trafficStates,
 	}
+}
+
+func (e *AlertEngine) SetTrafficTracker(t *TrafficTracker) {
+	e.evalMu.Lock()
+	e.traffic = t
+	e.evalMu.Unlock()
 }
 
 func sanitizeNotifydErr(err error) error {
@@ -277,6 +290,174 @@ func (e *AlertEngine) Evaluate(ctx context.Context) {
 							})
 						}
 					}
+				}
+			}
+		}
+
+		// Evaluate monthly traffic quota thresholds with persisted per-cycle deduplication.
+		if e.traffic != nil && n.TrafficEnabled && n.TrafficQuotaGB > 0 {
+			sum := e.traffic.GetNodeSummaryAt(ctx, n, now)
+			nodeID := n.ID
+			nodeName := n.Name
+			st := e.trafficStates[nodeID]
+			billedGB := float64(sum.BilledBytes) / float64(BytesPerGB)
+			quotaGB := float64(sum.QuotaBytes) / float64(BytesPerGB)
+
+			if st.CycleKey != "" && st.CycleKey != sum.CycleKey {
+				oldCycle := st.CycleKey
+				if !st.WarnFired && !st.CritFired {
+					st.CycleKey = sum.CycleKey
+					e.trafficStates[nodeID] = st
+					_ = e.store.SaveTrafficAlertState(ctx, nodeID, st)
+				} else {
+					if st.CritFired {
+						candidates = append(candidates, alertCandidate{
+							nodeID: nodeID,
+							payload: proto.NotifyPayload{
+								Severity: "info",
+								DedupKey: "traffic-crit:" + nodeID + ":" + oldCycle,
+								Title:    fmt.Sprintf("月流量账期已重置: %s", nodeName),
+								Message:  fmt.Sprintf("节点 %s 已进入新账期 (%s)，上一账期 (%s) 严重流量告警已解除", nodeName, sum.CycleKey, oldCycle),
+								Status:   "resolved",
+							},
+							commit: func() {
+								cur := e.trafficStates[nodeID]
+								cur.CritFired = false
+								if !cur.WarnFired {
+									cur.CycleKey = sum.CycleKey
+								}
+								e.trafficStates[nodeID] = cur
+								_ = e.store.SaveTrafficAlertState(ctx, nodeID, cur)
+							},
+						})
+					}
+					if st.WarnFired {
+						candidates = append(candidates, alertCandidate{
+							nodeID: nodeID,
+							payload: proto.NotifyPayload{
+								Severity: "info",
+								DedupKey: "traffic-warn:" + nodeID + ":" + oldCycle,
+								Title:    fmt.Sprintf("月流量账期已重置: %s", nodeName),
+								Message:  fmt.Sprintf("节点 %s 已进入新账期 (%s)，上一账期 (%s) 流量预警已解除", nodeName, sum.CycleKey, oldCycle),
+								Status:   "resolved",
+							},
+							commit: func() {
+								cur := e.trafficStates[nodeID]
+								cur.WarnFired = false
+								if !cur.CritFired {
+									cur.CycleKey = sum.CycleKey
+								}
+								e.trafficStates[nodeID] = cur
+								_ = e.store.SaveTrafficAlertState(ctx, nodeID, cur)
+							},
+						})
+					}
+					continue
+				}
+			} else if st.CycleKey == "" {
+				st.CycleKey = sum.CycleKey
+				e.trafficStates[nodeID] = st
+				_ = e.store.SaveTrafficAlertState(ctx, nodeID, st)
+			}
+
+			if sum.CritPercent > 0 && sum.UsedPercent >= sum.CritPercent {
+				if !st.CritFired {
+					cycleKey := sum.CycleKey
+					candidates = append(candidates, alertCandidate{
+						nodeID: nodeID,
+						payload: proto.NotifyPayload{
+							Severity: "critical",
+							DedupKey: "traffic-crit:" + nodeID + ":" + cycleKey,
+							Title:    fmt.Sprintf("月流量严重告警: %s", nodeName),
+							Message:  fmt.Sprintf("节点 %s 当前账期 (%s) 已用 %.2f / %.2f GB (%.1f%%，阈值 %.0f%%)", nodeName, cycleKey, billedGB, quotaGB, sum.UsedPercent, sum.CritPercent),
+							Status:   "firing",
+						},
+						commit: func() {
+							cur := e.trafficStates[nodeID]
+							cur.CycleKey = cycleKey
+							cur.CritFired = true
+							e.trafficStates[nodeID] = cur
+							_ = e.store.SaveTrafficAlertState(ctx, nodeID, cur)
+						},
+					})
+				}
+			} else if sum.WarnPercent > 0 && sum.UsedPercent >= sum.WarnPercent {
+				if st.CritFired {
+					cycleKey := sum.CycleKey
+					candidates = append(candidates, alertCandidate{
+						nodeID: nodeID,
+						payload: proto.NotifyPayload{
+							Severity: "info",
+							DedupKey: "traffic-crit:" + nodeID + ":" + cycleKey,
+							Title:    fmt.Sprintf("月流量严重告警解除: %s", nodeName),
+							Message:  fmt.Sprintf("节点 %s 当前账期 (%s) 已回落至 %.2f / %.2f GB (%.1f%%)", nodeName, cycleKey, billedGB, quotaGB, sum.UsedPercent),
+							Status:   "resolved",
+						},
+						commit: func() {
+							cur := e.trafficStates[nodeID]
+							cur.CritFired = false
+							e.trafficStates[nodeID] = cur
+							_ = e.store.SaveTrafficAlertState(ctx, nodeID, cur)
+						},
+					})
+				} else if !st.WarnFired {
+					cycleKey := sum.CycleKey
+					candidates = append(candidates, alertCandidate{
+						nodeID: nodeID,
+						payload: proto.NotifyPayload{
+							Severity: "warn",
+							DedupKey: "traffic-warn:" + nodeID + ":" + cycleKey,
+							Title:    fmt.Sprintf("月流量预警: %s", nodeName),
+							Message:  fmt.Sprintf("节点 %s 当前账期 (%s) 已用 %.2f / %.2f GB (%.1f%%，阈值 %.0f%%)", nodeName, cycleKey, billedGB, quotaGB, sum.UsedPercent, sum.WarnPercent),
+							Status:   "firing",
+						},
+						commit: func() {
+							cur := e.trafficStates[nodeID]
+							cur.CycleKey = cycleKey
+							cur.WarnFired = true
+							e.trafficStates[nodeID] = cur
+							_ = e.store.SaveTrafficAlertState(ctx, nodeID, cur)
+						},
+					})
+				}
+			} else {
+				if st.CritFired {
+					cycleKey := sum.CycleKey
+					candidates = append(candidates, alertCandidate{
+						nodeID: nodeID,
+						payload: proto.NotifyPayload{
+							Severity: "info",
+							DedupKey: "traffic-crit:" + nodeID + ":" + cycleKey,
+							Title:    fmt.Sprintf("月流量严重告警解除: %s", nodeName),
+							Message:  fmt.Sprintf("节点 %s 当前账期 (%s) 已回落至 %.2f / %.2f GB (%.1f%%)", nodeName, cycleKey, billedGB, quotaGB, sum.UsedPercent),
+							Status:   "resolved",
+						},
+						commit: func() {
+							cur := e.trafficStates[nodeID]
+							cur.CritFired = false
+							e.trafficStates[nodeID] = cur
+							_ = e.store.SaveTrafficAlertState(ctx, nodeID, cur)
+						},
+					})
+				}
+				if st.WarnFired {
+					cycleKey := sum.CycleKey
+					candidates = append(candidates, alertCandidate{
+						nodeID: nodeID,
+						payload: proto.NotifyPayload{
+							Severity: "info",
+							DedupKey: "traffic-warn:" + nodeID + ":" + cycleKey,
+							Title:    fmt.Sprintf("月流量预警解除: %s", nodeName),
+							Message:  fmt.Sprintf("节点 %s 当前账期 (%s) 已回落至 %.2f / %.2f GB (%.1f%%)", nodeName, cycleKey, billedGB, quotaGB, sum.UsedPercent),
+							Status:   "resolved",
+						},
+						commit: func() {
+							cur := e.trafficStates[nodeID]
+							cur.WarnFired = false
+							e.trafficStates[nodeID] = cur
+							_ = e.store.SaveTrafficAlertState(ctx, nodeID, cur)
+						},
+					})
 				}
 			}
 		}

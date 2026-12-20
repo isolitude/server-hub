@@ -1,0 +1,6 @@
+# server-hub-smart-collector (Offline root systemd timer, no network)
+# Target path: /etc/server-hub/smart-collector.yaml
+# Permissions: root:root 0644
+
+output_path: "/run/server-hub/smart.json"
+allow_usb_bridges: false

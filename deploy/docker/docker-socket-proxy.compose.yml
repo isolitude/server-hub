@@ -8,6 +8,9 @@ services:
     container_name: server-hub-docker-ro
     restart: unless-stopped
     read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /run:rw,noexec,nosuid,size=16m
     security_opt:
       - no-new-privileges:true
     environment:

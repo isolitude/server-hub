@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildTerminalFlowURL, buildTrustedTerminalURL, formatBytes, formatDuration } from './api';
+import {
+  buildTerminalFlowURL,
+  buildTrustedTerminalURL,
+  formatBillingMode,
+  formatBytes,
+  formatDuration,
+  isPanelVisible,
+} from './api';
 
 describe('dashboard api helpers', () => {
   it('builds trusted terminal URL with ONLY node_id hint when hints omitted', () => {
@@ -61,5 +68,12 @@ describe('dashboard api helpers', () => {
     expect(formatBytes(1536)).toBe('1.50 KB');
     expect(formatDuration(90061)).toBe('1d 1h');
     expect(formatDuration(3720)).toBe('1h 2m');
+    expect(formatBillingMode('tx_only')).toBe('仅出站 (TX)');
+    expect(formatBillingMode('both')).toBe('双向合计 (RX+TX)');
+    expect(formatBillingMode('max')).toBe('单向最大 (MAX)');
+    expect(formatBillingMode('rx_only')).toBe('仅入站 (RX)');
+    expect(isPanelVisible(undefined, 'nas')).toBe(true);
+    expect(isPanelVisible({ nas: false }, 'nas')).toBe(false);
+    expect(isPanelVisible({ nas: false }, 'gpu')).toBe(true);
   });
 });

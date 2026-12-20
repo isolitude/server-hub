@@ -217,3 +217,35 @@ func TestAgentURLPolicyStateSplitAndKeyRotation(t *testing.T) {
 		t.Fatalf("expected .old cleaned up after swap")
 	}
 }
+
+func TestCollectReportOmitsUnconfiguredNASDisk(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+
+	// Without nas_disk plugin configured, nas_disk must NOT appear even when SmartAvailable=false.
+	cfgNoNAS := &Config{
+		NodeID:         "n-no-nas",
+		Plugins:        []string{"sys"},
+		SmartAvailable: false,
+	}
+	monNoNAS := NewMonitor(cfgNoNAS, nil)
+	var lastGPUProc, lastSlow time.Time
+	repNoNAS := monNoNAS.collectReport(ctx, now, &lastGPUProc, &lastSlow)
+	if _, exists := repNoNAS.Plugins["nas_disk"]; exists {
+		t.Fatalf("expected nas_disk omitted when plugin not enabled, got %+v", repNoNAS.Plugins["nas_disk"])
+	}
+
+	// With nas_disk plugin enabled and SmartAvailable=false, nas_disk reports unavailable.
+	cfgWithNAS := &Config{
+		NodeID:         "n-with-nas",
+		Plugins:        []string{"sys", "nas_disk"},
+		SmartAvailable: false,
+	}
+	monWithNAS := NewMonitor(cfgWithNAS, nil)
+	lastGPUProc, lastSlow = time.Time{}, time.Time{}
+	repWithNAS := monWithNAS.collectReport(ctx, now, &lastGPUProc, &lastSlow)
+	st, exists := repWithNAS.Plugins["nas_disk"]
+	if !exists || st.Status != proto.StatusUnavailable {
+		t.Fatalf("expected nas_disk unavailable when plugin enabled without SMART, got exists=%t state=%+v", exists, st)
+	}
+}

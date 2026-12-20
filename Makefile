@@ -62,6 +62,7 @@ package-release: build-web-dashboard build-web-terminal
 	done
 	tar -czf dist/release/web-terminal.tar.gz -C web-terminal/dist .
 	tar -czf dist/release/systemd-units.tar.gz -C deploy/systemd .
+	@if [ -f "deploy/release/install-client.sh" ]; then cp "deploy/release/install-client.sh" dist/release/install-client.sh && chmod 0755 dist/release/install-client.sh; fi
 	@if [ -f "$(RELEASE_PUBKEY_FILE)" ]; then cp "$(RELEASE_PUBKEY_FILE)" dist/release/release.pub; fi
 	@echo "Packaged release artifacts into dist/release/"
 

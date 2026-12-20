@@ -32,11 +32,21 @@ import (
 var EmbeddedReleasePubKey = ""
 
 const (
+	DefaultReleaseSource   = "https://github.com/isolitude/server-hub/releases/latest/download"
 	maxManifestBytes       = 2 << 20   // 2 MiB
 	maxArtifactBytes       = 200 << 20 // 200 MiB
 	maxExtractedFileBytes  = 50 << 20  // 50 MiB per file in web-terminal.tar.gz
 	maxExtractedTotalBytes = 200 << 20 // 200 MiB total extracted
 )
+
+type agentConfigRenderOptions struct {
+	Plugins               []string
+	EnableSSHTunnel       bool
+	SSHLocalAddr          string
+	AuthorizedDevicesPath string
+	SmartAvailable        bool
+	DockerProxyURL        string
+}
 
 type installOptions struct {
 	Source         string
@@ -334,8 +344,9 @@ WantedBy=timers.target
 `
 }
 
-func renderDefaultAgentConfig(paths installPaths) string {
-	return fmt.Sprintf(`# Local-authoritative agent configuration (root-managed, read-only to sysmon).
+func renderDefaultAgentConfig(paths installPaths, custom *agentConfigRenderOptions) string {
+	if custom == nil {
+		return fmt.Sprintf(`# Local-authoritative agent configuration (root-managed, read-only to sysmon).
 # Hub CANNOT remotely override enable_ssh_tunnel, allow_gpu_cmdline, or authorized devices.
 # Mutable registration state (hub_url, node_id, identity_key_path) is stored in state_path.
 state_path: %q
@@ -348,6 +359,57 @@ enable_ssh_tunnel: false
 allow_gpu_cmdline: false
 smart_available: %t
 `, paths.statePath, paths.keyPath, paths.smartAvail)
+	}
+
+	plugins := custom.Plugins
+	if len(plugins) == 0 {
+		plugins = []string{"sys"}
+	}
+	var b strings.Builder
+	b.WriteString(`# Local-authoritative agent configuration (root-managed, read-only to sysmon).
+# Hub CANNOT remotely override enable_ssh_tunnel, allow_gpu_cmdline, or authorized devices.
+# Mutable registration state (hub_url, node_id, identity_key_path) is stored in state_path.
+`)
+	fmt.Fprintf(&b, "state_path: %q\n", paths.statePath)
+	fmt.Fprintf(&b, "identity_key_path: %q\n", paths.keyPath)
+	b.WriteString("plugins:\n")
+	for _, p := range plugins {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			fmt.Fprintf(&b, "  - %s\n", trimmed)
+		}
+	}
+	b.WriteString("sample_interval_sec: 2\n")
+	b.WriteString("gpu_proc_interval_sec: 5\n")
+	b.WriteString("slow_interval_sec: 30\n")
+	fmt.Fprintf(&b, "enable_ssh_tunnel: %t\n", custom.EnableSSHTunnel)
+	if custom.EnableSSHTunnel {
+		localAddr := strings.TrimSpace(custom.SSHLocalAddr)
+		if localAddr == "" {
+			localAddr = "127.0.0.1:22"
+		}
+		fmt.Fprintf(&b, "ssh_local_addr: %q\n", localAddr)
+		b.WriteString("max_ssh_tunnels: 4\n")
+		if authPath := strings.TrimSpace(custom.AuthorizedDevicesPath); authPath != "" {
+			fmt.Fprintf(&b, "authorized_devices_path: %q\n", authPath)
+		}
+	}
+	b.WriteString("allow_gpu_cmdline: false\n")
+	fmt.Fprintf(&b, "smart_available: %t\n", custom.SmartAvailable)
+	if custom.SmartAvailable {
+		b.WriteString("smart_file_path: \"/run/server-hub/smart.json\"\n")
+		b.WriteString("smart_stale_sec: 2700\n")
+	}
+	if proxyURL := strings.TrimSpace(custom.DockerProxyURL); proxyURL != "" {
+		fmt.Fprintf(&b, "docker_proxy_url: %q\n", proxyURL)
+	}
+	return b.String()
+}
+
+func renderSmartCollectorConfig(allowUSB bool) string {
+	return fmt.Sprintf(`# server-hub-smart-collector (Offline root systemd timer, no network)
+output_path: "/run/server-hub/smart.json"
+allow_usb_bridges: %t
+`, allowUSB)
 }
 
 func verifySignedManifest(opts installOptions) (*proto.ReleaseManifest, error) {
@@ -596,11 +658,11 @@ func runInstallWebTerminal(opts installOptions, paths installPaths) error {
 		return err
 	}
 
-	// Preserve existing read-only /srv/web-terminal/config.json across upgrades.
-	existingCfgPath := filepath.Join(paths.webRoot, "config.json")
+	// Preserve existing read-only /srv/web-terminal/config.yaml across upgrades.
+	existingCfgPath := filepath.Join(paths.webRoot, "config.yaml")
 	if existingCfg, err := os.ReadFile(existingCfgPath); err == nil {
-		if err := os.WriteFile(filepath.Join(stagingDir, "config.json"), existingCfg, 0644); err != nil {
-			return fmt.Errorf("preserve existing config.json: %w", err)
+		if err := os.WriteFile(filepath.Join(stagingDir, "config.yaml"), existingCfg, 0644); err != nil {
+			return fmt.Errorf("preserve existing config.yaml: %w", err)
 		}
 	}
 
@@ -618,32 +680,13 @@ func runInstallWebTerminal(opts installOptions, paths installPaths) error {
 	return nil
 }
 
-func runInstall(opts installOptions) error {
-	if opts.Artifact == "" {
-		opts.Artifact = "server-hub-agent"
-	}
-	if opts.OS == "" {
-		opts.OS = runtime.GOOS
-	}
-	if opts.Arch == "" {
-		opts.Arch = runtime.GOARCH
-	}
-
-	paths, err := resolvePaths(opts)
-	if err != nil {
-		return err
-	}
-	if opts.Mode == "web-terminal" {
-		return runInstallWebTerminal(opts, paths)
-	}
-	if opts.Source == "" {
-		return errors.New("--source is required")
-	}
-
-	manifest, err := verifySignedManifest(opts)
-	if err != nil {
-		return err
-	}
+func installArtifactWithManifest(
+	opts installOptions,
+	manifest *proto.ReleaseManifest,
+	paths installPaths,
+	customAgentCfg *agentConfigRenderOptions,
+	overwriteConfig bool,
+) error {
 	if err := checkAntiDowngrade(paths.versionPath, manifest.Version, opts.AllowDowngrade); err != nil {
 		return err
 	}
@@ -709,9 +752,11 @@ func runInstall(opts installOptions) error {
 		if err := atomicWriteFile(paths.unitPath, []byte(renderSystemdUnit(paths, opts.Mode, opts.Artifact)), 0644); err != nil {
 			return fmt.Errorf("write systemd unit: %w", err)
 		}
-		// Never overwrite existing local security configuration.
-		if _, err := os.Stat(paths.configPath); errors.Is(err, os.ErrNotExist) {
-			if err := atomicWriteFile(paths.configPath, []byte(renderDefaultAgentConfig(paths)), 0640); err != nil {
+		// Never overwrite existing local security configuration unless explicitly requested.
+		_, statErr := os.Stat(paths.configPath)
+		if overwriteConfig || errors.Is(statErr, os.ErrNotExist) {
+			perm := os.FileMode(0640)
+			if err := atomicWriteFile(paths.configPath, []byte(renderDefaultAgentConfig(paths, customAgentCfg)), perm); err != nil {
 				return fmt.Errorf("write default agent config: %w", err)
 			}
 		}
@@ -748,8 +793,50 @@ func runInstall(opts installOptions) error {
 	return nil
 }
 
+func runInstall(opts installOptions) error {
+	if opts.Artifact == "" {
+		opts.Artifact = "server-hub-agent"
+	}
+	if opts.OS == "" {
+		opts.OS = runtime.GOOS
+	}
+	if opts.Arch == "" {
+		opts.Arch = runtime.GOARCH
+	}
+
+	paths, err := resolvePaths(opts)
+	if err != nil {
+		return err
+	}
+	if opts.Mode == "web-terminal" {
+		return runInstallWebTerminal(opts, paths)
+	}
+	if opts.Source == "" {
+		return errors.New("--source is required")
+	}
+
+	manifest, err := verifySignedManifest(opts)
+	if err != nil {
+		return err
+	}
+	return installArtifactWithManifest(opts, manifest, paths, nil, false)
+}
+
+func isTerminalFile(f *os.File) bool {
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
 func main() {
-	var opts installOptions
+	var (
+		opts        installOptions
+		interactive bool
+	)
+	flag.BoolVar(&interactive, "interactive", false, "Run the unified interactive client installer wizard")
+	flag.BoolVar(&interactive, "i", false, "Run the unified interactive client installer wizard (shorthand)")
 	flag.StringVar(&opts.Source, "source", "", "Independent release source URL or directory")
 	flag.StringVar(&opts.PubKey, "pubkey", "", "Minisign Ed25519 release public key (RW...)")
 	flag.StringVar(&opts.PubKeyFile, "pubkey-file", "", "Path to minisign Ed25519 release .pub file")
@@ -762,6 +849,18 @@ func main() {
 	flag.BoolVar(&opts.AllowDowngrade, "allow-downgrade", false, "Explicitly permit installing an older version")
 	flag.BoolVar(&opts.Rollback, "rollback", false, "Rollback web-terminal to its previous version")
 	flag.Parse()
+
+	if !interactive && len(os.Args) == 1 && isTerminalFile(os.Stdin) {
+		interactive = true
+	}
+	if interactive {
+		env := defaultInteractiveEnv(opts)
+		if err := runInteractiveClientInstall(env, opts.Source); err != nil {
+			fmt.Fprintf(os.Stderr, "installer error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := runInstall(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "installer error: %v\n", err)

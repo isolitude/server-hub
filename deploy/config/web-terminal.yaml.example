@@ -1,0 +1,7 @@
+# web-terminal (Cloud Server B: Read-only Static WebSSH Frontend)
+# Target path: /srv/web-terminal/config.yaml
+# Permissions: root:root 0644 (read-only static file served by Nginx)
+
+# Fixed trusted Hub origin URL (no trailing slash).
+# Must match the Hub domain allowed in Nginx CSP connect-src.
+hub_origin: "https://monitor.example.com"

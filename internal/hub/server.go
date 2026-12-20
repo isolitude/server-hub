@@ -43,6 +43,7 @@ type Server struct {
 	identity *IdentityHandler
 	registry *Registry
 	history  *HistoryAggregator
+	traffic  *TrafficTracker
 	alerts   *AlertEngine
 	relay    *Relay
 	router   chi.Router
@@ -63,6 +64,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	history := NewHistoryAggregator(store)
 	reg.SetHistoryAggregator(history)
 
+	traffic, err := NewTrafficTracker(store)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	reg.SetTrafficTracker(traffic)
+
 	auth, err := NewAuthService(store, cfg.DataDir, cfg.DevInsecureCookies, cfg.TerminalURL, cfg.AllowedTerminalOrigins, reg.KickDashboardSession, reg.KickAllDashboardSessions)
 	if err != nil {
 		_ = store.Close()
@@ -76,6 +84,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		EvalInterval:        cfg.AlertEvalInterval,
 		AllowLoopbackNotify: cfg.AllowLoopbackNotify,
 	}, store, reg)
+	alerts.SetTrafficTracker(traffic)
 	relay := NewRelay(store, auth, reg, cfg.TerminalURL, cfg.AllowedTerminalOrigins, cfg.DirectTCPSSRFPolicy)
 	auth.SetRelayRevoker(relay)
 
@@ -86,6 +95,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		identity: identity,
 		registry: reg,
 		history:  history,
+		traffic:  traffic,
 		alerts:   alerts,
 		relay:    relay,
 	}
@@ -98,6 +108,7 @@ func (s *Server) Store() *Store              { return s.store }
 func (s *Server) Auth() *AuthService         { return s.auth }
 func (s *Server) Registry() *Registry        { return s.registry }
 func (s *Server) History() *HistoryAggregator { return s.history }
+func (s *Server) Traffic() *TrafficTracker   { return s.traffic }
 func (s *Server) AlertEngine() *AlertEngine  { return s.alerts }
 func (s *Server) Relay() *Relay              { return s.relay }
 func (s *Server) Close() error               { return s.store.Close() }
@@ -170,6 +181,8 @@ func (s *Server) buildRouter() chi.Router {
 		pr.Get("/api/nodes", s.handleListNodes)
 		pr.Get("/api/nodes/{id}", s.handleGetNode)
 		pr.Get("/api/nodes/{id}/series", s.handleGetNodeSeries)
+		pr.Get("/api/nodes/{id}/traffic", s.handleGetNodeTraffic)
+		pr.Put("/api/nodes/{id}/settings", s.handleUpdateNodeSettings)
 		pr.Put("/api/nodes/{id}/ssh-config", s.handleUpdateNodeSSHConfig)
 		pr.Post("/api/nodes/{id}/relay-ticket", s.relay.HandleDashboardIssueTicket)
 		pr.Post("/api/nodes/{id}/revoke", s.handleRevokeNode)
@@ -266,6 +279,57 @@ func (s *Server) handleGetNodeSeries(w http.ResponseWriter, r *http.Request) {
 		"granularity": granularity,
 		"points":      pts,
 	})
+}
+
+func (s *Server) handleUpdateNodeSettings(w http.ResponseWriter, r *http.Request) {
+	nodeID := chi.URLParam(r, "id")
+	var req NodeSettingsUpdate
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	actor := "admin"
+	if sess := SessionFromContext(r.Context()); sess != nil {
+		actor = sess.Username
+	}
+	updated, err := s.store.UpdateNodeSettings(r.Context(), nodeID, req, time.Now(), actor)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if updated.SSHMode == proto.SSHModeDisabled {
+		s.relay.RevokeByNode(nodeID)
+	}
+	s.traffic.InvalidateNodeCache(nodeID)
+	s.registry.BroadcastClusterSnapshot()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleGetNodeTraffic(w http.ResponseWriter, r *http.Request) {
+	nodeID := chi.URLParam(r, "id")
+	node, err := s.store.GetNode(r.Context(), nodeID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	var latestNets []proto.NetMetric
+	if latest, _ := s.registry.GetNodeLatest(nodeID); latest != nil && latest.Sys != nil {
+		latestNets = latest.Sys.Networks
+	}
+	detail, err := s.traffic.GetNodeTrafficDetail(r.Context(), *node, latestNets)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) handleUpdateNodeSSHConfig(w http.ResponseWriter, r *http.Request) {

@@ -129,6 +129,103 @@ export interface TelemetryReport {
   plugins?: Record<string, PluginState>;
 }
 
+export type TrafficBillingMode = 'tx_only' | 'rx_only' | 'both' | 'max';
+
+export interface TrafficSummary {
+  enabled: boolean;
+  cycle_key: string;
+  start_day: string;
+  end_day: string;
+  days_total: number;
+  days_elapsed: number;
+  days_remaining: number;
+  billing_mode: TrafficBillingMode;
+  iface_filter: string;
+  matched_interfaces?: string[];
+  rx_bytes: number;
+  tx_bytes: number;
+  offset_bytes: number;
+  billed_bytes: number;
+  quota_bytes: number;
+  quota_gb: number;
+  used_percent: number;
+  projected_bytes: number;
+  warn_percent: number;
+  crit_percent: number;
+}
+
+export interface TrafficDailyPoint {
+  day: string;
+  rx_bytes: number;
+  tx_bytes: number;
+  billed_bytes: number;
+}
+
+export interface TrafficMonthlyPoint {
+  cycle_key: string;
+  start_day: string;
+  end_day: string;
+  rx_bytes: number;
+  tx_bytes: number;
+  offset_bytes: number;
+  billed_bytes: number;
+}
+
+export interface NodeTrafficResponse {
+  node_id: string;
+  summary: TrafficSummary;
+  available_interfaces: string[];
+  daily: TrafficDailyPoint[];
+  monthly: TrafficMonthlyPoint[];
+}
+
+export type NodePanelKey =
+  | 'cpu_mem'
+  | 'network'
+  | 'traffic'
+  | 'ssh'
+  | 'plugins'
+  | 'nas'
+  | 'docker'
+  | 'gpu'
+  | 'mounts';
+
+export type PanelVisibility = Partial<Record<NodePanelKey, boolean>>;
+
+export const NODE_PANEL_OPTIONS: ReadonlyArray<{ key: NodePanelKey; label: string }> = [
+  { key: 'cpu_mem', label: 'CPU & 内存图表' },
+  { key: 'network', label: '网络吞吐图表' },
+  { key: 'traffic', label: '月流量统计' },
+  { key: 'ssh', label: 'WebSSH 中继' },
+  { key: 'plugins', label: '采集插件状态' },
+  { key: 'nas', label: 'NAS / SMART' },
+  { key: 'docker', label: 'Docker 容器' },
+  { key: 'gpu', label: 'GPU 与进程' },
+  { key: 'mounts', label: '挂载点空间' },
+];
+
+export function isPanelVisible(vis: PanelVisibility | undefined, key: NodePanelKey): boolean {
+  return vis?.[key] !== false;
+}
+
+export interface NodeSettingsPayload {
+  name: string;
+  group_name: string;
+  ssh_mode: 'disabled' | 'direct_tcp' | 'agent_tunnel';
+  ssh_username: string;
+  ssh_target_host: string;
+  ssh_target_port: number;
+  traffic_enabled: boolean;
+  traffic_iface: string;
+  traffic_billing_mode: TrafficBillingMode;
+  traffic_reset_day: number;
+  traffic_quota_gb: number;
+  traffic_offset_gb: number;
+  traffic_warn_percent: number;
+  traffic_crit_percent: number;
+  panel_visibility?: PanelVisibility;
+}
+
 export interface NodeView {
   id: string;
   name: string;
@@ -138,6 +235,16 @@ export interface NodeView {
   ssh_username?: string;
   ssh_target_host?: string;
   ssh_target_port?: number;
+  traffic_enabled?: boolean;
+  traffic_iface?: string;
+  traffic_billing_mode?: TrafficBillingMode;
+  traffic_reset_day?: number;
+  traffic_quota_gb?: number;
+  traffic_offset_bytes?: number;
+  traffic_offset_cycle?: string;
+  traffic_warn_percent?: number;
+  traffic_crit_percent?: number;
+  panel_visibility?: PanelVisibility;
   hostname: string;
   os: string;
   arch: string;
@@ -147,6 +254,7 @@ export interface NodeView {
   revoked_at?: number;
   status: NodeStatus;
   latest?: TelemetryReport;
+  traffic?: TrafficSummary;
 }
 
 export interface SeriesPoint {
@@ -269,6 +377,13 @@ export const api = {
     requestJSON<SeriesResponse>(
       `/api/nodes/${encodeURIComponent(id)}/series?range=${encodeURIComponent(range)}`,
     ),
+  getNodeTraffic: (id: string) =>
+    requestJSON<NodeTrafficResponse>(`/api/nodes/${encodeURIComponent(id)}/traffic`),
+  updateNodeSettings: (id: string, payload: NodeSettingsPayload) =>
+    requestJSON<NodeView>(`/api/nodes/${encodeURIComponent(id)}/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   updateNodeSSHConfig: (
     id: string,
     payload: {
@@ -380,6 +495,19 @@ export function buildTrustedTerminalURL(
     return u.toString();
   } catch {
     return null;
+  }
+}
+
+export function formatBillingMode(mode?: TrafficBillingMode | string): string {
+  switch (mode) {
+    case 'tx_only':
+      return '仅出站 (TX)';
+    case 'rx_only':
+      return '仅入站 (RX)';
+    case 'max':
+      return '单向最大 (MAX)';
+    default:
+      return '双向合计 (RX+TX)';
   }
 }
 

@@ -11,26 +11,31 @@ import {
   Terminal,
   Copy,
   Check,
+  Settings,
+  Activity,
 } from 'lucide-react';
 import {
   api,
   buildTrustedTerminalURL,
+  formatBillingMode,
   formatBytes,
   formatDuration,
+  isPanelVisible,
   type HistoryRange,
+  type NodeTrafficResponse,
   type NodeView,
   type SeriesPoint,
 } from '../lib/api';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
-import { Input } from './ui/input';
 
 interface NodeDetailProps {
   node: NodeView;
   terminalBaseURL: string;
   dark: boolean;
   onBack: () => void;
+  onOpenSettings: () => void;
   onRefresh: () => void;
 }
 
@@ -66,18 +71,20 @@ function LineChart({ title, option }: { title: string; option: echarts.EChartsOp
   );
 }
 
-export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: NodeDetailProps) {
+export function NodeDetail({
+  node,
+  terminalBaseURL,
+  dark,
+  onBack,
+  onOpenSettings,
+  onRefresh,
+}: NodeDetailProps) {
   const [range, setRange] = useState<HistoryRange>('15m');
   const [granularity, setGranularity] = useState<'raw' | '1m' | '5m'>('raw');
   const [series, setSeries] = useState<SeriesPoint[]>([]);
+  const [trafficDetail, setTrafficDetail] = useState<NodeTrafficResponse | null>(null);
   const [revoking, setRevoking] = useState(false);
 
-  // SSH mode configuration state
-  const [sshMode, setSSHMode] = useState<'disabled' | 'direct_tcp' | 'agent_tunnel'>(node.ssh_mode);
-  const [sshUsername, setSSHUsername] = useState(node.ssh_username ?? '');
-  const [sshHost, setSSHHost] = useState(node.ssh_target_host ?? '');
-  const [sshPort, setSSHPort] = useState(node.ssh_target_port || 22);
-  const [savingSSH, setSavingSSH] = useState(false);
   const [openingTerminal, setOpeningTerminal] = useState(false);
   const [sshMsg, setSSHMsg] = useState<string>();
   const [issuedTicket, setIssuedTicket] = useState<string>();
@@ -85,12 +92,58 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
   const [copiedTicket, setCopiedTicket] = useState(false);
 
   useEffect(() => {
-    setSSHMode(node.ssh_mode);
-    setSSHUsername(node.ssh_username ?? '');
-    setSSHHost(node.ssh_target_host ?? '');
-    setSSHPort(node.ssh_target_port || 22);
     setFallbackLaunchURL(null);
+    setSSHMsg(undefined);
   }, [node.id, node.ssh_mode, node.ssh_username, node.ssh_target_host, node.ssh_target_port]);
+
+  const showCPUMem = isPanelVisible(node.panel_visibility, 'cpu_mem');
+  const showNetwork = isPanelVisible(node.panel_visibility, 'network');
+  const showTraffic = isPanelVisible(node.panel_visibility, 'traffic');
+  const showSSH = isPanelVisible(node.panel_visibility, 'ssh');
+  const showPlugins = isPanelVisible(node.panel_visibility, 'plugins');
+  const showNAS = isPanelVisible(node.panel_visibility, 'nas');
+  const showDocker = isPanelVisible(node.panel_visibility, 'docker');
+  const showGPU = isPanelVisible(node.panel_visibility, 'gpu');
+  const showMounts = isPanelVisible(node.panel_visibility, 'mounts');
+  const anyPanelVisible =
+    showCPUMem ||
+    showNetwork ||
+    showTraffic ||
+    showSSH ||
+    showPlugins ||
+    showNAS ||
+    showDocker ||
+    showGPU ||
+    showMounts;
+
+  useEffect(() => {
+    if (!showTraffic) return;
+    let active = true;
+    const loadTraffic = () => {
+      api
+        .getNodeTraffic(node.id)
+        .then((res) => {
+          if (active) setTrafficDetail(res);
+        })
+        .catch(() => {});
+    };
+    loadTraffic();
+    const t = window.setInterval(loadTraffic, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(t);
+    };
+  }, [
+    showTraffic,
+    node.id,
+    node.traffic_enabled,
+    node.traffic_iface,
+    node.traffic_billing_mode,
+    node.traffic_reset_day,
+    node.traffic_quota_gb,
+    node.traffic_offset_bytes,
+    node.traffic_offset_cycle,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -233,7 +286,7 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
       const res = await api.createRelayTicket(node.id);
       const launchURL = buildTrustedTerminalURL(terminalBaseURL, node.id, {
         sshMode: node.ssh_mode,
-        sshUsername: sshUsername.trim() || node.ssh_username || '',
+        sshUsername: node.ssh_username || '',
         sshHost: node.ssh_target_host,
         sshPort: node.ssh_target_port,
         hubOrigin: window.location.origin,
@@ -271,25 +324,6 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
     }
   };
 
-  const handleSaveSSH = async () => {
-    setSSHMsg(undefined);
-    setSavingSSH(true);
-    try {
-      await api.updateNodeSSHConfig(node.id, {
-        ssh_mode: sshMode,
-        ssh_username: sshUsername.trim(),
-        ssh_target_host: sshHost.trim(),
-        ssh_target_port: Number(sshPort) || 22,
-      });
-      setSSHMsg('SSH 模式与用户名已保存（agent_tunnel 仍须节点本地开启并配置 authorized_devices.pub）');
-      onRefresh();
-    } catch (err) {
-      setSSHMsg(`保存失败: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSavingSSH(false);
-    }
-  };
-
   const handleIssueTicket = async () => {
     setSSHMsg(undefined);
     try {
@@ -314,6 +348,50 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
 
   const nas = node.latest?.nas;
   const docker = node.latest?.docker;
+  const tSum = trafficDetail?.summary ?? node.traffic;
+  const dailyTraffic = trafficDetail?.daily ?? [];
+  const monthlyTraffic = trafficDetail?.monthly ?? [];
+
+  const dailyTrafficOption: echarts.EChartsOption = {
+    tooltip: {
+      trigger: 'axis',
+      valueFormatter: (value) => formatBytes(Number(value) || 0),
+    },
+    legend: { textStyle: { color: textColor }, top: 0 },
+    grid: { left: 60, right: 16, top: 30, bottom: 24 },
+    xAxis: {
+      type: 'category',
+      data: dailyTraffic.map((d) => d.day.slice(5)),
+      axisLabel: { color: textColor, fontSize: 10 },
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: {
+        color: textColor,
+        formatter: (v: number) => formatBytes(v),
+      },
+      splitLine: { lineStyle: { color: gridLine } },
+    },
+    series: [
+      {
+        name: 'RX',
+        type: 'bar',
+        data: dailyTraffic.map((d) => d.rx_bytes),
+      },
+      {
+        name: 'TX',
+        type: 'bar',
+        data: dailyTraffic.map((d) => d.tx_bytes),
+      },
+      {
+        name: '计费',
+        type: 'line',
+        smooth: true,
+        showSymbol: false,
+        data: dailyTraffic.map((d) => d.billed_bytes),
+      },
+    ],
+  };
 
   return (
     <div className="space-y-4">
@@ -356,6 +434,10 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
             ))}
           </div>
 
+          <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+            <Settings className="h-3.5 w-3.5" />
+            设置
+          </Button>
           {canOpenTerminal && (
             <Button
               size="sm"
@@ -376,68 +458,203 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <LineChart
-          title={`CPU & 内存利用率 (${range} · 粒度: ${granularity}，缺失样本不补零)`}
-          option={cpuMemOption}
-        />
-        <LineChart title={`网络吞吐速率 (RX / TX · ${range})`} option={netOption} />
-      </div>
+      {!anyPanelVisible && (
+        <Card className="p-8 text-center space-y-3">
+          <div className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            已隐藏该节点的全部详情面板
+          </div>
+          <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+            <Settings className="h-3.5 w-3.5" />
+            打开设置
+          </Button>
+        </Card>
+      )}
 
-      {/* Zero-Trust WebSSH Mode Control (Stage 4) */}
+      {(showCPUMem || showNetwork) && (
+        <div className={`grid grid-cols-1 gap-4 ${showCPUMem && showNetwork ? 'lg:grid-cols-2' : ''}`}>
+          {showCPUMem && (
+            <LineChart
+              title={`CPU & 内存利用率 (${range} · 粒度: ${granularity}，缺失样本不补零)`}
+              option={cpuMemOption}
+            />
+          )}
+          {showNetwork && (
+            <LineChart title={`网络吞吐速率 (RX / TX · ${range})`} option={netOption} />
+          )}
+        </div>
+      )}
+
+      {/* Monthly Traffic Monitoring & Quota */}
+      {showTraffic && (
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Activity className="h-4 w-4 text-sky-400" />
+            月流量统计与配额监控
+            {tSum && (
+              <span className="font-mono font-normal text-[11px] text-slate-500">
+                ({tSum.start_day} ~ {tSum.end_day} · {tSum.days_remaining} 天后重置)
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge tone={tSum?.enabled ? 'online' : 'neutral'}>
+              {tSum?.enabled ? formatBillingMode(tSum.billing_mode) : '未启用配额告警'}
+            </Badge>
+            <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+              <Settings className="h-3.5 w-3.5" />
+              流量设置
+            </Button>
+          </div>
+        </div>
+
+        {tSum ? (
+          <>
+            <div className="grid grid-cols-2 gap-2 text-xs md:grid-cols-4">
+              <div className="rounded-lg bg-slate-100/80 p-2.5 dark:bg-slate-950/70">
+                <div className="text-[10px] text-slate-500">本周期计费已用</div>
+                <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                  {formatBytes(tSum.billed_bytes)}
+                </div>
+                {tSum.offset_bytes > 0 && (
+                  <div className="text-[10px] text-slate-500 font-mono">
+                    含校准 +{formatBytes(tSum.offset_bytes)}
+                  </div>
+                )}
+              </div>
+              <div className="rounded-lg bg-slate-100/80 p-2.5 dark:bg-slate-950/70">
+                <div className="text-[10px] text-slate-500">配额 / 预计本月</div>
+                <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                  {tSum.quota_bytes > 0 ? `${tSum.quota_gb} GB (${tSum.used_percent.toFixed(1)}%)` : '不限额'}
+                </div>
+                <div className="text-[10px] text-slate-500 font-mono">
+                  预计 {formatBytes(tSum.projected_bytes)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-100/80 p-2.5 dark:bg-slate-950/70">
+                <div className="text-[10px] text-slate-500">原始入站 (RX) / 出站 (TX)</div>
+                <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                  ↓ {formatBytes(tSum.rx_bytes)}
+                </div>
+                <div className="text-[10px] text-slate-500 font-mono">
+                  ↑ {formatBytes(tSum.tx_bytes)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-100/80 p-2.5 dark:bg-slate-950/70">
+                <div className="text-[10px] text-slate-500">匹配网卡</div>
+                <div className="mt-0.5 truncate font-mono text-[11px] font-semibold">
+                  {tSum.matched_interfaces && tSum.matched_interfaces.length > 0
+                    ? tSum.matched_interfaces.join(', ')
+                    : tSum.iface_filter === 'auto'
+                      ? '自动 (暂无样本)'
+                      : tSum.iface_filter}
+                </div>
+                <div className="text-[10px] text-slate-500 font-mono">
+                  阈值: {tSum.warn_percent}% / {tSum.crit_percent}%
+                </div>
+              </div>
+            </div>
+
+            {tSum.quota_bytes > 0 && (
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    tSum.crit_percent > 0 && tSum.used_percent >= tSum.crit_percent
+                      ? 'bg-rose-500'
+                      : tSum.warn_percent > 0 && tSum.used_percent >= tSum.warn_percent
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, tSum.used_percent))}%` }}
+                />
+              </div>
+            )}
+
+            {dailyTraffic.length > 0 && (
+              <LineChart title="当前账期每日流量 (RX / TX / 计费)" option={dailyTrafficOption} />
+            )}
+
+            {monthlyTraffic.some((m) => m.rx_bytes > 0 || m.tx_bytes > 0 || m.offset_bytes > 0) && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 dark:border-slate-800">
+                      <th className="py-1.5 pr-3">账期</th>
+                      <th className="py-1.5 pr-3">RX</th>
+                      <th className="py-1.5 pr-3">TX</th>
+                      <th className="py-1.5 pr-3">校准偏移</th>
+                      <th className="py-1.5">计费合计</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono tabular-nums">
+                    {monthlyTraffic
+                      .slice()
+                      .reverse()
+                      .filter((m) => m.cycle_key === tSum.cycle_key || m.rx_bytes > 0 || m.tx_bytes > 0 || m.offset_bytes > 0)
+                      .map((m) => (
+                        <tr
+                          key={m.cycle_key}
+                          className="border-b border-slate-100 dark:border-slate-800/60"
+                        >
+                          <td className="py-1.5 pr-3">
+                            {m.start_day} ~ {m.end_day}
+                          </td>
+                          <td className="py-1.5 pr-3">{formatBytes(m.rx_bytes)}</td>
+                          <td className="py-1.5 pr-3">{formatBytes(m.tx_bytes)}</td>
+                          <td className="py-1.5 pr-3 text-slate-500">
+                            {m.offset_bytes > 0 ? formatBytes(m.offset_bytes) : '—'}
+                          </td>
+                          <td className="py-1.5 font-semibold">{formatBytes(m.billed_bytes)}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="text-xs text-slate-500">暂无流量数据，可点击「流量设置」配置统计网卡、计费口径与月配额。</div>
+        )}
+      </Card>
+      )}
+
+      {/* Zero-Trust WebSSH Mode Status & Connection */}
+      {showSSH && (
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold">
             <Terminal className="h-4 w-4 text-sky-400" />
-            零信任 WebSSH 中继模式（仅预登记目标 / 节点本地门禁）
+            零信任 WebSSH 中继状态（仅预登记目标 / 节点本地门禁）
           </div>
           <Badge tone={node.ssh_mode === 'disabled' ? 'neutral' : 'info'}>
             当前: {node.ssh_mode}
           </Badge>
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-          <select
-            value={sshMode}
-            onChange={(e) =>
-              setSSHMode(e.target.value as 'disabled' | 'direct_tcp' | 'agent_tunnel')
-            }
-            className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-          >
-            <option value="disabled">disabled (默认关闭)</option>
-            <option value="direct_tcp">direct_tcp (公网/FRP 盲转)</option>
-            <option value="agent_tunnel">agent_tunnel (内网本地授权)</option>
-          </select>
-          <Input
-            value={sshUsername}
-            onChange={(e) => setSSHUsername(e.target.value)}
-            disabled={sshMode === 'disabled'}
-            placeholder="SSH 用户名 (如 iso / ubuntu)"
-            className="font-mono text-xs"
-          />
-          <Input
-            value={sshHost}
-            onChange={(e) => setSSHHost(e.target.value)}
-            disabled={sshMode !== 'direct_tcp'}
-            placeholder="direct_tcp 主机/IP"
-            className="font-mono text-xs"
-          />
-          <Input
-            type="number"
-            min={1}
-            max={65535}
-            value={sshPort}
-            onChange={(e) => setSSHPort(Number(e.target.value))}
-            disabled={sshMode !== 'direct_tcp'}
-            placeholder="端口"
-            className="font-mono text-xs"
-          />
-          <div className="flex gap-1.5">
-            <Button disabled={savingSSH} onClick={() => void handleSaveSSH()} className="flex-1">
-              保存
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-slate-500">
+            <span>
+              用户名: <strong className="text-slate-700 dark:text-slate-200">{node.ssh_username || '—'}</strong>
+            </span>
+            {node.ssh_mode === 'direct_tcp' && (
+              <span>
+                目标:{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {node.ssh_target_host || '—'}:{node.ssh_target_port || 22}
+                </strong>
+              </span>
+            )}
+            {node.ssh_mode === 'agent_tunnel' && (
+              <span>目标: 节点本地 127.0.0.1:22（需本地授权）</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+              <Settings className="h-3.5 w-3.5" />
+              编辑设置
             </Button>
             {node.ssh_mode !== 'disabled' && (
-              <Button variant="secondary" onClick={() => void handleIssueTicket()}>
+              <Button variant="secondary" size="sm" onClick={() => void handleIssueTicket()}>
                 <Ticket className="h-3.5 w-3.5" />
                 票据
               </Button>
@@ -469,12 +686,16 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
         )}
         {sshMsg && <p className="text-[11px] text-amber-400">{sshMsg}</p>}
       </Card>
+      )}
 
       {/* Plugin states */}
+      {showPlugins && (
       <Card className="p-4 space-y-2">
         <div className="text-xs font-semibold">采集插件状态</div>
         <div className="flex flex-wrap gap-2">
-          {Object.entries(node.latest?.plugins ?? {}).map(([name, st]) => (
+          {Object.entries(node.latest?.plugins ?? {})
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([name, st]) => (
             <Badge
               key={name}
               tone={
@@ -491,9 +712,10 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
           ))}
         </div>
       </Card>
+      )}
 
       {/* NAS SMART / RAID / ZFS (Stage 3) */}
-      {nas && (
+      {showNAS && nas && (
         <Card className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold">
@@ -593,7 +815,7 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
       )}
 
       {/* Read-only Docker containers (Stage 3) */}
-      {docker && docker.containers && docker.containers.length > 0 && (
+      {showDocker && docker && docker.containers && docker.containers.length > 0 && (
         <Card className="p-4 space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold">
             <Container className="h-4 w-4 text-sky-400" />
@@ -643,7 +865,7 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
       )}
 
       {/* GPU UUID metrics & redacted process summaries */}
-      {node.latest?.gpus && node.latest.gpus.length > 0 && (
+      {showGPU && node.latest?.gpus && node.latest.gpus.length > 0 && (
         <Card className="p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold">GPU 设备与脱敏进程摘要 (按 UUID 标识)</h3>
@@ -720,7 +942,7 @@ export function NodeDetail({ node, terminalBaseURL, dark, onBack, onRefresh }: N
       )}
 
       {/* Mounts */}
-      {node.latest?.sys?.mounts && node.latest.sys.mounts.length > 0 && (
+      {showMounts && node.latest?.sys?.mounts && node.latest.sys.mounts.length > 0 && (
         <Card className="p-4 space-y-2">
           <div className="text-xs font-semibold">挂载点空间</div>
           <div className="overflow-x-auto">

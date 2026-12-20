@@ -81,7 +81,7 @@ export function PasskeyFlowView({
   const handleLogin = async () => {
     setError(undefined);
     if (!hubBase) {
-      setError('Trusted Hub Origin is not configured in /config.json.');
+      setError('Trusted Hub Origin is not configured in /config.yaml.');
       return;
     }
     if (!hints.loginId || !hints.challenge) {
@@ -109,7 +109,7 @@ export function PasskeyFlowView({
     e.preventDefault();
     setError(undefined);
     if (!hubBase) {
-      setError('Trusted Hub Origin is not configured in /config.json.');
+      setError('Trusted Hub Origin is not configured in /config.yaml.');
       return;
     }
     if (!wasmApi || wasmStatus !== 'ready') {

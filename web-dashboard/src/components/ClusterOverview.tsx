@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Server, Cpu, Plus, Network, HardDrive } from 'lucide-react';
-import { formatRate, type NodeView } from '../lib/api';
+import { Server, Cpu, Plus, Network, HardDrive, Settings } from 'lucide-react';
+import { formatBytes, formatRate, type NodeView } from '../lib/api';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
@@ -8,6 +8,7 @@ import { Card } from './ui/card';
 interface ClusterOverviewProps {
   nodes: NodeView[];
   onSelectNode: (nodeId: string) => void;
+  onOpenSettings: (nodeId: string) => void;
   onOpenRegister: () => void;
 }
 
@@ -25,7 +26,12 @@ function statusTone(status: NodeView['status']): 'online' | 'offline' | 'warn' |
   }
 }
 
-export function ClusterOverview({ nodes, onSelectNode, onOpenRegister }: ClusterOverviewProps) {
+export function ClusterOverview({
+  nodes,
+  onSelectNode,
+  onOpenSettings,
+  onOpenRegister,
+}: ClusterOverviewProps) {
   const [groupFilter, setGroupFilter] = useState('all');
 
   const groups = useMemo(() => {
@@ -117,9 +123,23 @@ export function ClusterOverview({ nodes, onSelectNode, onOpenRegister }: Cluster
                       {n.hostname || n.id} · {n.os}/{n.arch}
                     </div>
                   </div>
-                  <div className="flex flex-col items-end gap-1">
-                    <Badge tone={statusTone(n.status)}>{n.revoked_at ? 'revoked' : n.status}</Badge>
-                    <Badge tone="info">SSH: {n.ssh_mode}</Badge>
+                  <div className="flex shrink-0 items-start gap-1.5">
+                    <div className="flex flex-col items-end gap-1">
+                      <Badge tone={statusTone(n.status)}>{n.revoked_at ? 'revoked' : n.status}</Badge>
+                      <Badge tone="info">SSH: {n.ssh_mode}</Badge>
+                    </div>
+                    <button
+                      type="button"
+                      title="节点设置"
+                      aria-label={`设置 ${n.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenSettings(n.id);
+                      }}
+                      className="rounded-lg border border-transparent p-1.5 text-slate-400 transition hover:border-slate-200 hover:bg-slate-100 hover:text-slate-700 dark:hover:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
 
@@ -154,6 +174,42 @@ export function ClusterOverview({ nodes, onSelectNode, onOpenRegister }: Cluster
                   </span>
                   <span>↑ {formatRate(totalTx)}</span>
                 </div>
+
+                {n.traffic?.enabled && (
+                  <div className="space-y-1 border-t border-slate-200 pt-2 text-[11px] dark:border-slate-800">
+                    <div className="flex items-center justify-between font-mono tabular-nums">
+                      <span className="text-slate-500">本月流量</span>
+                      <span
+                        className={
+                          n.traffic.quota_bytes > 0 && n.traffic.crit_percent > 0 && n.traffic.used_percent >= n.traffic.crit_percent
+                            ? 'text-rose-500 font-semibold'
+                            : n.traffic.quota_bytes > 0 && n.traffic.warn_percent > 0 && n.traffic.used_percent >= n.traffic.warn_percent
+                              ? 'text-amber-500 font-semibold'
+                              : 'text-emerald-500 font-semibold'
+                        }
+                      >
+                        {formatBytes(n.traffic.billed_bytes)}
+                        {n.traffic.quota_bytes > 0
+                          ? ` / ${n.traffic.quota_gb} GB (${n.traffic.used_percent.toFixed(1)}%)`
+                          : ''}
+                      </span>
+                    </div>
+                    {n.traffic.quota_bytes > 0 && (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            n.traffic.crit_percent > 0 && n.traffic.used_percent >= n.traffic.crit_percent
+                              ? 'bg-rose-500'
+                              : n.traffic.warn_percent > 0 && n.traffic.used_percent >= n.traffic.warn_percent
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.min(100, Math.max(0, n.traffic.used_percent))}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {n.latest?.gpus && n.latest.gpus.length > 0 && (
                   <div className="space-y-1 border-t border-slate-200 pt-2 dark:border-slate-800">

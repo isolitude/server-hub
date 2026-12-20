@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -46,21 +47,31 @@ type SessionRecord struct {
 }
 
 type NodeRecord struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	GroupName     string `json:"group_name"`
-	PublicKey     string `json:"public_key"`
-	SSHMode       string `json:"ssh_mode"`
-	SSHUsername   string `json:"ssh_username,omitempty"`
-	SSHTargetHost string `json:"ssh_target_host,omitempty"`
-	SSHTargetPort int    `json:"ssh_target_port,omitempty"`
-	Hostname      string `json:"hostname"`
-	OS            string `json:"os"`
-	Arch          string `json:"arch"`
-	AgentVersion  string `json:"agent_version"`
-	CreatedAt     int64  `json:"created_at"`
-	LastSeenAt    int64  `json:"last_seen_at"`
-	RevokedAt     *int64 `json:"revoked_at,omitempty"`
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	GroupName          string  `json:"group_name"`
+	PublicKey          string  `json:"public_key"`
+	SSHMode            string  `json:"ssh_mode"`
+	SSHUsername        string  `json:"ssh_username,omitempty"`
+	SSHTargetHost      string  `json:"ssh_target_host,omitempty"`
+	SSHTargetPort      int     `json:"ssh_target_port,omitempty"`
+	TrafficEnabled     bool    `json:"traffic_enabled"`
+	TrafficIface       string  `json:"traffic_iface,omitempty"`
+	TrafficBillingMode string  `json:"traffic_billing_mode"`
+	TrafficResetDay    int     `json:"traffic_reset_day"`
+	TrafficQuotaGB     float64 `json:"traffic_quota_gb"`
+	TrafficOffsetBytes uint64  `json:"traffic_offset_bytes"`
+	TrafficOffsetCycle string  `json:"traffic_offset_cycle,omitempty"`
+	TrafficWarnPercent float64         `json:"traffic_warn_percent"`
+	TrafficCritPercent float64         `json:"traffic_crit_percent"`
+	PanelVisibility    map[string]bool `json:"panel_visibility,omitempty"`
+	Hostname           string          `json:"hostname"`
+	OS                 string  `json:"os"`
+	Arch               string  `json:"arch"`
+	AgentVersion       string  `json:"agent_version"`
+	CreatedAt          int64   `json:"created_at"`
+	LastSeenAt         int64   `json:"last_seen_at"`
+	RevokedAt          *int64  `json:"revoked_at,omitempty"`
 }
 
 type AuditLogEntry struct {
@@ -192,7 +203,10 @@ CREATE TABLE IF NOT EXISTS node_events (
 	if err := s.migrateStage34(); err != nil {
 		return err
 	}
-	return s.migrateIdentity()
+	if err := s.migrateIdentity(); err != nil {
+		return err
+	}
+	return s.migrateTraffic()
 }
 
 func (s *Store) HasAdmin(ctx context.Context) (bool, error) {
@@ -494,20 +508,47 @@ func (s *Store) ClaimRegistrationToken(ctx context.Context, tokenHash, canonical
 	}, nil
 }
 
+func decodePanelVisibility(raw string) map[string]bool {
+	if raw == "" {
+		return nil
+	}
+	var m map[string]bool
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
 func (s *Store) GetNode(ctx context.Context, nodeID string) (*NodeRecord, error) {
 	var n NodeRecord
 	var revoked sql.NullInt64
+	var trafficEnabled int
+	var trafficOffsetBytes int64
+	var panelVisRaw string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, group_name, public_key, ssh_mode, ssh_username, ssh_target_host, ssh_target_port, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
+		`SELECT id, name, group_name, public_key, ssh_mode, ssh_username, ssh_target_host, ssh_target_port,
+		        traffic_enabled, traffic_iface, traffic_billing_mode, traffic_reset_day, traffic_quota_gb,
+		        traffic_offset_bytes, traffic_offset_cycle, traffic_warn_percent, traffic_crit_percent,
+		        panel_visibility, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
 		 FROM nodes WHERE id = ?`,
 		nodeID,
-	).Scan(&n.ID, &n.Name, &n.GroupName, &n.PublicKey, &n.SSHMode, &n.SSHUsername, &n.SSHTargetHost, &n.SSHTargetPort, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked)
+	).Scan(
+		&n.ID, &n.Name, &n.GroupName, &n.PublicKey, &n.SSHMode, &n.SSHUsername, &n.SSHTargetHost, &n.SSHTargetPort,
+		&trafficEnabled, &n.TrafficIface, &n.TrafficBillingMode, &n.TrafficResetDay, &n.TrafficQuotaGB,
+		&trafficOffsetBytes, &n.TrafficOffsetCycle, &n.TrafficWarnPercent, &n.TrafficCritPercent,
+		&panelVisRaw, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	n.TrafficEnabled = trafficEnabled != 0
+	if trafficOffsetBytes > 0 {
+		n.TrafficOffsetBytes = uint64(trafficOffsetBytes)
+	}
+	n.PanelVisibility = decodePanelVisibility(panelVisRaw)
 	if revoked.Valid {
 		v := revoked.Int64
 		n.RevokedAt = &v
@@ -517,7 +558,10 @@ func (s *Store) GetNode(ctx context.Context, nodeID string) (*NodeRecord, error)
 
 func (s *Store) ListNodes(ctx context.Context) ([]NodeRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, group_name, public_key, ssh_mode, ssh_username, ssh_target_host, ssh_target_port, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
+		`SELECT id, name, group_name, public_key, ssh_mode, ssh_username, ssh_target_host, ssh_target_port,
+		        traffic_enabled, traffic_iface, traffic_billing_mode, traffic_reset_day, traffic_quota_gb,
+		        traffic_offset_bytes, traffic_offset_cycle, traffic_warn_percent, traffic_crit_percent,
+		        panel_visibility, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
 		 FROM nodes ORDER BY group_name, name, id`,
 	)
 	if err != nil {
@@ -529,9 +573,22 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeRecord, error) {
 	for rows.Next() {
 		var n NodeRecord
 		var revoked sql.NullInt64
-		if err := rows.Scan(&n.ID, &n.Name, &n.GroupName, &n.PublicKey, &n.SSHMode, &n.SSHUsername, &n.SSHTargetHost, &n.SSHTargetPort, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked); err != nil {
+		var trafficEnabled int
+		var trafficOffsetBytes int64
+		var panelVisRaw string
+		if err := rows.Scan(
+			&n.ID, &n.Name, &n.GroupName, &n.PublicKey, &n.SSHMode, &n.SSHUsername, &n.SSHTargetHost, &n.SSHTargetPort,
+			&trafficEnabled, &n.TrafficIface, &n.TrafficBillingMode, &n.TrafficResetDay, &n.TrafficQuotaGB,
+			&trafficOffsetBytes, &n.TrafficOffsetCycle, &n.TrafficWarnPercent, &n.TrafficCritPercent,
+			&panelVisRaw, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked,
+		); err != nil {
 			return nil, err
 		}
+		n.TrafficEnabled = trafficEnabled != 0
+		if trafficOffsetBytes > 0 {
+			n.TrafficOffsetBytes = uint64(trafficOffsetBytes)
+		}
+		n.PanelVisibility = decodePanelVisibility(panelVisRaw)
 		if revoked.Valid {
 			v := revoked.Int64
 			n.RevokedAt = &v

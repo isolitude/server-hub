@@ -44,8 +44,9 @@ type SeriesPoint struct {
 
 type NodeView struct {
 	NodeRecord
-	Status string                 `json:"status"`
-	Latest *proto.TelemetryReport `json:"latest,omitempty"`
+	Status  string                 `json:"status"`
+	Latest  *proto.TelemetryReport `json:"latest,omitempty"`
+	Traffic *TrafficSummary        `json:"traffic,omitempty"`
 }
 
 type liveAgent struct {
@@ -71,6 +72,7 @@ type dashSub struct {
 type Registry struct {
 	store          *Store
 	history        *HistoryAggregator
+	traffic        *TrafficTracker
 	allowedOrigins map[string]struct{}
 	offlineAfter   time.Duration
 	nowFn          func() time.Time
@@ -84,6 +86,12 @@ type Registry struct {
 func (r *Registry) SetHistoryAggregator(h *HistoryAggregator) {
 	r.mu.Lock()
 	r.history = h
+	r.mu.Unlock()
+}
+
+func (r *Registry) SetTrafficTracker(t *TrafficTracker) {
+	r.mu.Lock()
+	r.traffic = t
 	r.mu.Unlock()
 }
 
@@ -174,8 +182,7 @@ func (r *Registry) BuildClusterSnapshot(ctx context.Context) ([]NodeView, error)
 	now := r.nowFn()
 
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
+	traffic := r.traffic
 	views := make([]NodeView, 0, len(records))
 	for _, rec := range records {
 		_, connected := r.agents[rec.ID]
@@ -188,6 +195,14 @@ func (r *Registry) BuildClusterSnapshot(ctx context.Context) ([]NodeView, error)
 			Status:     computeNodeStatus(rec, connected, latest, now, r.offlineAfter),
 			Latest:     latest,
 		})
+	}
+	r.mu.RUnlock()
+
+	if traffic != nil {
+		for i := range views {
+			sum := traffic.GetNodeSummaryAt(ctx, views[i].NodeRecord, now)
+			views[i].Traffic = &sum
+		}
 	}
 	return views, nil
 }
@@ -437,9 +452,13 @@ func (r *Registry) recordTelemetry(nodeID string, report *proto.TelemetryReport)
 		ns.series = append([]SeriesPoint(nil), ns.series[len(ns.series)-ringBufferCap:]...)
 	}
 	hist := r.history
+	traffic := r.traffic
 	r.mu.Unlock()
 	if hist != nil {
 		hist.Ingest(report)
+	}
+	if traffic != nil {
+		traffic.Ingest(report)
 	}
 }
 

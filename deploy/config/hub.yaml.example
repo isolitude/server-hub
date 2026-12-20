@@ -1,0 +1,27 @@
+# server-hub (Cloud Server A: Hub, Dashboard & Blind SSH Relay)
+# Target path: /etc/server-hub-hub/config.yaml
+# Permissions: root:serverhub 0640 (world-readable/writable modes are rejected)
+
+listen_addr: "127.0.0.1:8080"
+data_dir: "/var/lib/server-hub-hub"
+
+# Standalone trusted web-terminal origin (Cloud Server B)
+terminal_url: "https://ssh.example.com"
+
+# Independent notifyd HTTP API (Cloud Server B)
+# Leave empty to disable outbound alert notifications.
+notifyd_url: "https://notify.example.com/api/v1/notify"
+notifyd_token: "replace-with-shared-random-hex-token"
+
+# Extra allowed WebSocket origins (optional; usually left empty)
+allowed_origins: []
+allowed_terminal_origins: []
+
+# Seconds before a disconnected node triggers an offline alert
+offline_threshold_sec: 30
+
+# Network / security policies (keep false in production)
+allow_loopback_notify: false
+allow_direct_tcp_loopback: false
+allow_direct_tcp_private: false
+dev_insecure_cookies: false

@@ -1,0 +1,41 @@
+# server-hub-agent (Managed Ubuntu Node)
+# Target path (system mode): /etc/server-hub/agent.yaml (root:sysmon 0640)
+# Target path (user mode):   ~/.config/server-hub/agent.yaml (0640)
+#
+# Local-authoritative policy: Hub CANNOT remotely override enable_ssh_tunnel,
+# allow_gpu_cmdline, or authorized_devices_path.
+# Mutable registration info (hub_url, node_id) is stored separately in state_path.
+
+state_path: "/var/lib/server-hub/registration.json"
+identity_key_path: "/var/lib/server-hub/identity.key"
+
+# Enabled collectors: sys (required), gpu (optional), nas_disk (optional), docker (optional)
+plugins:
+  - sys
+  # - gpu
+  # - nas_disk
+  # - docker
+
+sample_interval_sec: 2
+gpu_proc_interval_sec: 5
+slow_interval_sec: 30
+
+# WebSSH tunnel gate (disabled by default; enable locally only on trusted nodes)
+enable_ssh_tunnel: false
+ssh_local_addr: "127.0.0.1:22"
+max_ssh_tunnels: 4
+
+# GPU process command line exposure (disabled by default for privacy/secrets safety)
+allow_gpu_cmdline: false
+gpu_cmdline_allowlist: []
+
+# Offline SMART collector output (set false in user mode without root timer)
+smart_available: true
+smart_file_path: "/run/server-hub/smart.json"
+smart_stale_sec: 2700
+
+# Read-only Docker Socket Proxy endpoint (NEVER mount /var/run/docker.sock into agent)
+# docker_proxy_url: "http://127.0.0.1:2375"
+
+# Optional device allowlist file path for SSH tunnel authorization
+# authorized_devices_path: "/etc/server-hub/authorized_devices.json"

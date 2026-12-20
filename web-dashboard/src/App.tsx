@@ -5,6 +5,7 @@ import { BootstrapView } from './components/BootstrapView';
 import { LoginView } from './components/LoginView';
 import { ClusterOverview } from './components/ClusterOverview';
 import { NodeDetail } from './components/NodeDetail';
+import { NodeSettingsModal } from './components/NodeSettingsModal';
 import { RegisterNodeModal } from './components/RegisterNodeModal';
 import { AuditLogModal } from './components/AuditLogModal';
 import { SilenceModal } from './components/SilenceModal';
@@ -19,6 +20,7 @@ export function App() {
   const [authenticated, setAuthenticated] = useState(false);
   const [nodes, setNodes] = useState<NodeView[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
   const [wsState, setWsState] = useState<'connected' | 'reconnecting' | 'closed'>('closed');
   const [terminalURL, setTerminalURL] = useState('');
   const [showRegister, setShowRegister] = useState(false);
@@ -48,6 +50,13 @@ export function App() {
       setInitialized(false);
       setAuthenticated(false);
     }
+  }, []);
+
+  const refreshNodes = useCallback(() => {
+    api
+      .listNodes()
+      .then((r) => setNodes(r.nodes ?? []))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -205,6 +214,7 @@ export function App() {
   }
 
   const selectedNode = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) ?? null : null;
+  const settingsNode = settingsNodeId ? nodes.find((n) => n.id === settingsNodeId) ?? null : null;
 
   return (
     <div className="min-h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -290,22 +300,26 @@ export function App() {
             terminalBaseURL={terminalURL}
             dark={dark}
             onBack={() => setSelectedNodeId(null)}
-            onRefresh={() => {
-              api
-                .listNodes()
-                .then((r) => setNodes(r.nodes ?? []))
-                .catch(() => {});
-            }}
+            onOpenSettings={() => setSettingsNodeId(selectedNode.id)}
+            onRefresh={refreshNodes}
           />
         ) : (
           <ClusterOverview
             nodes={nodes}
             onSelectNode={setSelectedNodeId}
+            onOpenSettings={setSettingsNodeId}
             onOpenRegister={() => setShowRegister(true)}
           />
         )}
       </main>
 
+      {settingsNode && (
+        <NodeSettingsModal
+          node={settingsNode}
+          onClose={() => setSettingsNodeId(null)}
+          onSaved={refreshNodes}
+        />
+      )}
       {showRegister && <RegisterNodeModal onClose={() => setShowRegister(false)} />}
       {showAudit && <AuditLogModal onClose={() => setShowAudit(false)} />}
       {showSilence && <SilenceModal nodes={nodes} onClose={() => setShowSilence(false)} />}

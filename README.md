@@ -10,4 +10,4 @@
   - `web-terminal`：只读静态部署的浏览器 WASM SSH 客户端（与 `notifyd` 进程及文件权限严格隔离）。
 - **受管 Ubuntu 节点（`agent` + 离线 `smart-collector`）**：低权限只读采集（系统、脱敏 GPU 摘要、离线 Timer SMART、只读 Docker）与本地门禁控制的按需 SSH 隧道。
 
-详细设计与安全边界见 [docs/technical_design.md](docs/technical_design.md)。
+详细设计与安全边界见 [docs/technical_design.md](docs/technical_design.md)，安装与部署教程见 [docs/install_guide.md](docs/install_guide.md)，各服务统一 YAML 配置示例见 [deploy/config/](deploy/config/)。
