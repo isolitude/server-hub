@@ -389,6 +389,7 @@ func TestInteractiveClientInstallerSystemUserAndUpgrade(t *testing.T) {
 		outBuf        bytes.Buffer
 	)
 	answers := strings.Join([]string{
+		"",                       // accept default proxy
 		"1",                      // mode: system
 		"y",                      // gpu
 		"y",                      // nas_disk + smart-collector
@@ -409,10 +410,11 @@ func TestInteractiveClientInstallerSystemUserAndUpgrade(t *testing.T) {
 		IsRoot:     func() bool { return true },
 		LookPath:   func(name string) (string, error) { return "/usr/bin/" + name, nil },
 		RootPrefix: sysPrefix,
-		PubKey:     pubLine,
-		OS:         "linux",
-		Arch:       "amd64",
-		ReadSecret: func(_ string) (string, error) { return secretToken, nil },
+		PubKey:      pubLine,
+		OS:          "linux",
+		Arch:        "amd64",
+		ProxyDetect: &proxyDetectDeps{goos: "linux"},
+		ReadSecret:  func(_ string) (string, error) { return secretToken, nil },
 		RunCmd: func(name string, args []string, stdin string, _ string) error {
 			capturedCmd = name
 			capturedArgs = append([]string(nil), args...)
@@ -461,6 +463,7 @@ func TestInteractiveClientInstallerSystemUserAndUpgrade(t *testing.T) {
 	signMulti("v0.3.1")
 	outBuf.Reset()
 	upgradeAnswers := strings.Join([]string{
+		"",  // accept default proxy
 		"1", // mode: system
 		"K", // keep existing config
 		"y", // confirm install
@@ -479,6 +482,7 @@ func TestInteractiveClientInstallerSystemUserAndUpgrade(t *testing.T) {
 	homeDir := t.TempDir()
 	outBuf.Reset()
 	userAnswers := strings.Join([]string{
+		"",  // accept default proxy
 		"2", // mode: user
 		"n", // gpu
 		"n", // docker
@@ -492,9 +496,10 @@ func TestInteractiveClientInstallerSystemUserAndUpgrade(t *testing.T) {
 		IsRoot:   func() bool { return false },
 		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
 		HomeDir:  homeDir,
-		PubKey:   pubLine,
-		OS:       "linux",
-		Arch:     "amd64",
+		PubKey:      pubLine,
+		OS:          "linux",
+		Arch:        "amd64",
+		ProxyDetect: &proxyDetectDeps{goos: "linux"},
 	}
 	if err := runInteractiveClientInstall(userEnv, srv.URL); err != nil {
 		t.Fatalf("interactive user install failed: %v\noutput:\n%s", err, outBuf.String())

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -61,6 +63,8 @@ type installOptions struct {
 	Arch           string
 	AllowDowngrade bool
 	Rollback       bool
+	Proxy          string
+	Timeout        time.Duration
 	HTTPClient     *http.Client
 }
 
@@ -181,17 +185,49 @@ func fetchResource(client *http.Client, baseSource, resource string, limit int64
 	}
 
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		proxyCfg, err := resolveProxyConfig("", defaultProxyDetectDeps())
+		if err != nil {
+			return nil, fmt.Errorf("resolve proxy for %s: %w", targetURL, err)
+		}
+		client = newInstallerHTTPClient(proxyCfg, defaultFetchTimeout)
 	}
 	resp, err := client.Get(targetURL)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", targetURL, err)
+		return nil, formatFetchError(targetURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch %s returned HTTP %d", targetURL, resp.StatusCode)
 	}
-	return readLimited(resp.Body, limit)
+	data, err := readLimited(resp.Body, limit)
+	if err != nil {
+		return nil, formatFetchError(targetURL, err)
+	}
+	return data, nil
+}
+
+func formatFetchError(targetURL string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var netErr net.Error
+	isTimeout := errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) || (errors.As(err, &netErr) && netErr.Timeout())
+	if isTimeout {
+		return fmt.Errorf("fetch %s: %w (提示: 若处于代理环境，请确认使用 sudo -E 或通过 --proxy / --timeout 参数指定代理与超时)", targetURL, err)
+	}
+	return fmt.Errorf("fetch %s: %w", targetURL, err)
+}
+
+func ensureInstallHTTPClient(opts *installOptions) (proxyConfig, error) {
+	if opts.HTTPClient != nil {
+		return proxyConfig{}, nil
+	}
+	cfg, err := resolveProxyConfig(opts.Proxy, defaultProxyDetectDeps())
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	opts.HTTPClient = newInstallerHTTPClient(cfg, opts.Timeout)
+	return cfg, nil
 }
 
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
@@ -606,6 +642,9 @@ func runInstallWebTerminal(opts installOptions, paths installPaths) error {
 	if opts.Source == "" {
 		return errors.New("--source is required")
 	}
+	if _, err := ensureInstallHTTPClient(&opts); err != nil {
+		return err
+	}
 	manifest, err := verifySignedManifest(opts)
 	if err != nil {
 		return err
@@ -814,6 +853,9 @@ func runInstall(opts installOptions) error {
 	if opts.Source == "" {
 		return errors.New("--source is required")
 	}
+	if _, err := ensureInstallHTTPClient(&opts); err != nil {
+		return err
+	}
 
 	manifest, err := verifySignedManifest(opts)
 	if err != nil {
@@ -848,6 +890,8 @@ func main() {
 	flag.StringVar(&opts.Arch, "arch", runtime.GOARCH, "Target architecture")
 	flag.BoolVar(&opts.AllowDowngrade, "allow-downgrade", false, "Explicitly permit installing an older version")
 	flag.BoolVar(&opts.Rollback, "rollback", false, "Rollback web-terminal to its previous version")
+	flag.StringVar(&opts.Proxy, "proxy", "", "HTTP/HTTPS/SOCKS5 proxy URL for downloading releases (or \"direct\" to disable; defaults to env/system proxy)")
+	flag.DurationVar(&opts.Timeout, "timeout", defaultFetchTimeout, "HTTP download timeout for release manifests and artifacts (e.g. 5m, 10m)")
 	flag.Parse()
 
 	if !interactive && len(os.Args) == 1 && isTerminalFile(os.Stdin) {

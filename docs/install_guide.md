@@ -250,10 +250,10 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 5.1 推荐：统一交互式 Shell 向导
 
-系统服务模式（推荐，支持离线 SMART 采集）：
+系统服务模式（推荐，支持离线 SMART 采集；使用 `sudo -E` 保留当前 shell 中的代理环境变量）：
 
 ```bash
-curl -fsSL https://github.com/isolitude/server-hub/releases/latest/download/install-client.sh | sudo bash
+curl -fsSL https://github.com/isolitude/server-hub/releases/latest/download/install-client.sh | sudo -E bash
 ```
 
 免 `sudo` 用户态模式（无 SMART 权限）：
@@ -261,6 +261,13 @@ curl -fsSL https://github.com/isolitude/server-hub/releases/latest/download/inst
 ```bash
 curl -fsSL https://github.com/isolitude/server-hub/releases/latest/download/install-client.sh | bash
 ```
+
+> **代理说明**：`install-client.sh` 与 `server-hub-installer` 会按优先级自动检测 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（含小写）、`/etc/environment`、GNOME（`gsettings`）及 KDE（`kioslaverc`）系统代理（即使通过 `sudo` 运行也会探测 `SUDO_USER` 的桌面代理）。默认下载超时为 `10m`。如需手动指定代理或禁用代理，可使用 `--proxy` 与 `--timeout` 参数：
+>
+> ```bash
+> curl -fsSL https://github.com/isolitude/server-hub/releases/latest/download/install-client.sh | sudo -E bash -s -- --proxy http://127.0.0.1:7890 --timeout 15m
+> # 强制直连：--proxy direct
+> ```
 
 如需固定版本，可在执行前设置 `SERVER_HUB_VERSION="v0.2.2"`；向导会自动探测 `nvidia-smi`、`smartctl`、`docker` 并在同一趟流程中完成：
 1. 选择 `system` / `user` 模式与升级配置保留策略（默认保留既有 `agent.yaml`）；
@@ -292,6 +299,8 @@ sudo ./server-hub-installer \
   --mode system \
   --artifact server-hub-agent
 ```
+
+若宿主机需经代理下载 Release，请使用 `sudo -E ./server-hub-installer ...` 或显式传入 `--proxy http://127.0.0.1:7890`（`--proxy direct` 强制直连）、`--timeout 10m`。
 
 随后在 Hub 面板点击「**+ 注册新节点**」获取 15 分钟有效的一次性 `reg_token`，在受管节点通过 `stdin` 传参注册并启动（禁止命令行 `--token` 明文传参）：
 
