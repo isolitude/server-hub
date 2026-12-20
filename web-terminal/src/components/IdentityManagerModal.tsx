@@ -586,7 +586,7 @@ export function IdentityManagerModal({
                     </div>
                   ) : (
                     <div className="text-[11px] text-slate-400">
-                      为防止 Hub 篡改展示公钥，须先用 Passkey 解锁后在本地 WASM 重算。
+                      解锁后可在本地重算公钥，并添加备用 Passkey。
                     </div>
                   )}
                 </div>
@@ -597,7 +597,7 @@ export function IdentityManagerModal({
                     onClick={() => void handleUnlock()}
                     className="rounded-lg bg-sky-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
                   >
-                    {busy ? '解锁中…' : '解锁并查看公钥'}
+                    {busy ? '解锁中…' : '解锁身份'}
                   </button>
                 ) : (
                   <div className="flex gap-1.5">
@@ -700,6 +700,21 @@ export function IdentityManagerModal({
                   添加备用 Passkey
                 </button>
               </div>
+              {!unlocked && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200">
+                  <span>
+                    添加备用 Passkey 前需先用现有 Passkey 解锁身份（解密密钥后才能为新凭据生成包装）。
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy || !wasmApi}
+                    onClick={() => void handleUnlock()}
+                    className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25 disabled:opacity-40"
+                  >
+                    立即解锁
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Encrypted backup / restore & key rotation */}

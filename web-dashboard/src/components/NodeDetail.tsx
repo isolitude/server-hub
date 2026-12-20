@@ -20,6 +20,7 @@ import {
   formatBillingMode,
   formatBytes,
   formatDuration,
+  formatRate,
   isPanelVisible,
   type HistoryRange,
   type NodeTrafficResponse,
@@ -246,13 +247,16 @@ export function NodeDetail({
   };
 
   const netOption: echarts.EChartsOption = {
-    tooltip: { trigger: 'axis' },
+    tooltip: {
+      trigger: 'axis',
+      valueFormatter: (value) => formatRate(Number(value) || 0),
+    },
     legend: { textStyle: { color: textColor }, top: 0 },
-    grid: { left: 52, right: 16, top: 30, bottom: 24 },
+    grid: { left: 72, right: 16, top: 30, bottom: 24 },
     xAxis: { type: 'category', data: times, axisLabel: { color: textColor, fontSize: 10 } },
     yAxis: {
       type: 'value',
-      axisLabel: { color: textColor, formatter: (v: number) => `${(v / 1024).toFixed(0)}KB/s` },
+      axisLabel: { color: textColor, formatter: (v: number) => formatRate(v) },
       splitLine: { lineStyle: { color: gridLine } },
     },
     series: [

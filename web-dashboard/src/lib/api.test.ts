@@ -5,6 +5,7 @@ import {
   formatBillingMode,
   formatBytes,
   formatDuration,
+  formatRate,
   isPanelVisible,
 } from './api';
 
@@ -66,6 +67,11 @@ describe('dashboard api helpers', () => {
   it('formats byte sizes and durations cleanly', () => {
     expect(formatBytes(0)).toBe('0 B');
     expect(formatBytes(1536)).toBe('1.50 KB');
+    expect(formatRate(0)).toBe('0 B/s');
+    expect(formatRate(1536)).toBe('1.50 KB/s');
+    expect(formatRate(35_000_000)).toBe('33.4 MB/s');
+    expect(formatRate(2 * 1024 ** 3)).toBe('2.00 GB/s');
+    expect(formatRate(1024 ** 4)).toBe('1.00 TB/s');
     expect(formatDuration(90061)).toBe('1d 1h');
     expect(formatDuration(3720)).toBe('1h 2m');
     expect(formatBillingMode('tx_only')).toBe('仅出站 (TX)');

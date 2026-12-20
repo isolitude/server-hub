@@ -12,6 +12,11 @@ import {
   Ticket,
   Fingerprint,
 } from 'lucide-react';
+import {
+  isLocalKeyOnlyActive,
+  requiresPasskeyPRFUnlock,
+  type NodeSSHMode,
+} from '../lib/connectPolicy';
 import { hubApi, type IdentityBundleDTO } from '../lib/hubApi';
 import { b64urlDecode, decryptSSHPrivateKey, unwrapDEK, zeroBytes } from '../lib/passkeyCrypto';
 import type { UntrustedUrlHints } from '../lib/urlHints';
@@ -35,7 +40,6 @@ export interface ConnectFormValues {
 interface ConnectPanelProps {
   initialNodeId: string;
   prefillNonce?: number;
-  nodeIdFromUrlHint: boolean;
   initialHints?: UntrustedUrlHints;
   trustedHubOrigin?: string;
   hubOriginLocked?: boolean;
@@ -66,7 +70,7 @@ function buildRelayWSURL(hubURL: string): string {
 
 function formatHubHost(hubOrigin: string): string {
   const trimmed = hubOrigin.trim();
-  if (!trimmed) return 'not configured';
+  if (!trimmed) return '未配置';
   try {
     return new URL(trimmed).host;
   } catch {
@@ -77,7 +81,6 @@ function formatHubHost(hubOrigin: string): string {
 export function ConnectPanel({
   initialNodeId,
   prefillNonce,
-  nodeIdFromUrlHint,
   initialHints,
   trustedHubOrigin = '',
   hubOriginLocked = false,
@@ -94,18 +97,14 @@ export function ConnectPanel({
   onDeleteHostKey,
   onClearAllHostKeys,
 }: ConnectPanelProps) {
-  const [connMode, setConnMode] = useState<'hub_relay' | 'direct_ws'>('hub_relay');
   const [nodeId, setNodeId] = useState(initialNodeId || 'local-poc-01');
   const [hubUrl, setHubUrl] = useState(trustedHubOrigin);
   const [hubUrlEdited, setHubUrlEdited] = useState(false);
-  const [wsUrl, setWsUrl] = useState('ws://127.0.0.1:18080/ws');
   const [username, setUsername] = useState(initialHints?.sshUsername || 'ubuntu');
 
   // Relay ticket & optional read/full Bearer tokens (strictly memory-only)
   const [relayTicket, setRelayTicket] = useState(initialHints?.relayTicket || '');
-  const [expectedMode, setExpectedMode] = useState<'direct_tcp' | 'agent_tunnel' | undefined>(
-    initialHints?.sshMode,
-  );
+  const [expectedMode, setExpectedMode] = useState<NodeSSHMode>(initialHints?.sshMode);
   const [ticketExpiresAt, setTicketExpiresAt] = useState<number | null>(
     initialHints?.ticketExpiresAt ?? null,
   );
@@ -132,8 +131,8 @@ export function ConnectPanel({
   const [customLoginPass, setCustomLoginPass] = useState('');
   const [showCustomPaste, setShowCustomPaste] = useState(false);
 
-  // Collapsible emergency local key mode (direct_tcp only per policy)
-  const [emergencyMode, setEmergencyMode] = useState(false);
+  // Local private key mode without Passkey (direct_tcp only per policy)
+  const [localKeyOnlyMode, setLocalKeyOnlyMode] = useState(false);
   const [privateKeyPem, setPrivateKeyPem] = useState('');
   const [keyFileName, setKeyFileName] = useState('');
   const [passphrase, setPassphrase] = useState('');
@@ -143,6 +142,16 @@ export function ConnectPanel({
 
   const trimmedNodeId = nodeId.trim();
   const pinnedForNode = pinnedKeys.find((k) => k.nodeId === trimmedNodeId) ?? null;
+
+  const isAgentTunnel = expectedMode === 'agent_tunnel';
+  const isDirectTCP = expectedMode === 'direct_tcp';
+  const isLocalKeyOnly = isLocalKeyOnlyActive(expectedMode, localKeyOnlyMode);
+
+  useEffect(() => {
+    if (isAgentTunnel) {
+      setLocalKeyOnlyMode(false);
+    }
+  }, [isAgentTunnel]);
 
   useEffect(() => {
     if (initialNodeId) {
@@ -184,13 +193,7 @@ export function ConnectPanel({
   // strictly matching the pinned/bound Hub Origin.
   useEffect(() => {
     const bearer = terminalToken || identityToken;
-    if (
-      connMode !== 'hub_relay' ||
-      !bearer ||
-      !effectiveHubBase ||
-      !tokenHubOrigin ||
-      tokenHubOrigin !== effectiveHubBase
-    ) {
+    if (!bearer || !effectiveHubBase || !tokenHubOrigin || tokenHubOrigin !== effectiveHubBase) {
       return;
     }
     let cancelled = false;
@@ -205,7 +208,7 @@ export function ConnectPanel({
     return () => {
       cancelled = true;
     };
-  }, [connMode, effectiveHubBase, identityToken, terminalToken, tokenHubOrigin]);
+  }, [effectiveHubBase, identityToken, terminalToken, tokenHubOrigin]);
 
   useEffect(() => {
     const clearSecrets = () => {
@@ -228,7 +231,17 @@ export function ConnectPanel({
     relayTicket.trim() && ticketRemainingSec !== null && ticketRemainingSec <= 0,
   );
   const isRelayReady = Boolean(effectiveHubBase && relayTicket.trim() && !ticketExpired);
-  const relayExpanded = relayExpandedOverride ?? !isRelayReady;
+  const relayExpanded = relayExpandedOverride ?? (!effectiveHubBase || (isLocalKeyOnly && !isRelayReady));
+
+  const handleNodeIdChange = (nextVal: string) => {
+    setNodeId(nextVal);
+    if (nextVal.trim() !== trimmedNodeId) {
+      setExpectedMode(undefined);
+      setRelayTicket('');
+      setTicketExpiresAt(null);
+      setTicketMsg(undefined);
+    }
+  };
 
   const handleHubUrlChange = (nextUrl: string) => {
     if (hubOriginLocked) return;
@@ -277,7 +290,7 @@ export function ConnectPanel({
     setLocalActionError(undefined);
     const hubBase = effectiveHubBase;
     if (!hubBase || !trimmedNodeId) {
-      setTicketMsg('请先配置可信 Hub Origin URL 与 Node ID');
+      setTicketMsg('请先配置 Hub Origin URL 与 Node ID');
       return;
     }
     setIssuingTicket(true);
@@ -290,9 +303,9 @@ export function ConnectPanel({
       }
       setTicketExpiresAt(res.expires_at ?? Math.floor(Date.now() / 1000) + 60);
       setNowSec(Math.floor(Date.now() / 1000));
-      setTicketMsg(`Ticket issued via Passkey (mode: ${res.mode}, valid 60s)`);
+      setTicketMsg(`已签发 60s 票据（模式：${res.mode}）`);
     } catch (err) {
-      setTicketMsg(`Ticket error: ${err instanceof Error ? err.message : String(err)}`);
+      setTicketMsg(`签发失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIssuingTicket(false);
     }
@@ -303,21 +316,30 @@ export function ConnectPanel({
     setLocalActionError(undefined);
     const hubBase = effectiveHubBase;
     if (!hubBase || !trimmedNodeId || !username.trim()) return;
-    if (useCustomLoginKey && !customLoginPem.trim()) {
+    if (!isDirectTCP && useCustomLoginKey && !customLoginPem.trim()) {
       setLocalActionError('请选择自定义 SSH 登录私钥，或取消勾选以复用 Passkey 身份密钥。');
       return;
     }
 
+    const hasCustomKey = Boolean(useCustomLoginKey && customLoginPem.trim());
     setUnlockingPasskey(true);
     let prfOutput: Uint8Array | null = null;
     let dek: Uint8Array | null = null;
     let identityPem: Uint8Array | null = null;
     try {
       let activeTicket = !ticketExpired ? relayTicket.trim() : '';
-      let activeMode: 'direct_tcp' | 'agent_tunnel' | undefined = expectedMode;
+      let activeMode: NodeSSHMode = expectedMode;
       let activeBearer = tokenHubOrigin === hubBase ? terminalToken || identityToken : null;
 
-      if (!activeTicket || !activeBearer) {
+      const skipInitialBearer =
+        Boolean(activeTicket) &&
+        !requiresPasskeyPRFUnlock({
+          nodeMode: activeMode,
+          localKeyOnly: false,
+          useCustomLoginKey: hasCustomKey,
+        });
+
+      if (!activeTicket || (!activeBearer && !skipInitialBearer)) {
         const fullTok = await ensureFullTerminalToken(hubBase);
         activeBearer = fullTok;
         if (!activeTicket) {
@@ -330,6 +352,37 @@ export function ConnectPanel({
         }
       }
 
+      if (
+        !requiresPasskeyPRFUnlock({
+          nodeMode: activeMode,
+          localKeyOnly: false,
+          useCustomLoginKey: hasCustomKey,
+        })
+      ) {
+        const loginKey = customLoginPem;
+        const loginPass = customLoginPass;
+
+        setCustomLoginPem('');
+        setCustomLoginName('');
+        setCustomLoginPass('');
+        setRelayTicket('');
+        setTicketExpiresAt(null);
+        setRelayExpandedOverride(null);
+        setTicketMsg(undefined);
+
+        onConnect({
+          nodeId: trimmedNodeId,
+          wsUrl: buildRelayWSURL(hubBase),
+          username: username.trim(),
+          privateKeyPem: loginKey,
+          passphrase: loginPass,
+          relayTicket: activeTicket,
+          expectedMode: 'direct_tcp',
+          allowLoginKeyAsGate: false,
+        });
+        return;
+      }
+
       const activeBundle =
         bundle && tokenHubOrigin === hubBase
           ? bundle
@@ -340,7 +393,7 @@ export function ConnectPanel({
       prfOutput = unlock.prfOutput;
       const wrapper = activeBundle.wrappers.find((w) => w.credential_id === unlock.credentialId);
       if (!wrapper) {
-        throw new Error('Matching wrapper not found for selected Passkey.');
+        throw new Error('未找到与当前 Passkey 匹配的密钥包装记录。');
       }
       dek = await unwrapDEK(
         b64urlDecode(wrapper.wrapped_dek),
@@ -357,11 +410,12 @@ export function ConnectPanel({
         dek,
       );
 
-      // Gate Key is mandatorily the Passkey-unlocked identity; SSH Login Key is optional override.
-      const loginKey: string | Uint8Array =
-        useCustomLoginKey && customLoginPem.trim() ? customLoginPem : new Uint8Array(identityPem);
-      const loginPass = useCustomLoginKey && customLoginPem.trim() ? customLoginPass : '';
-      const gateKey = new Uint8Array(identityPem);
+      // Gate Key is mandatorily the Passkey-unlocked identity for agent_tunnel; SSH Login Key is optional override.
+      const loginKey: string | Uint8Array = hasCustomKey
+        ? customLoginPem
+        : new Uint8Array(identityPem);
+      const loginPass = hasCustomKey ? customLoginPass : '';
+      const gateKey = activeMode === 'direct_tcp' ? undefined : new Uint8Array(identityPem);
 
       setCustomLoginPem('');
       setCustomLoginName('');
@@ -393,16 +447,16 @@ export function ConnectPanel({
   const handleLocalSubmit = (e: FormEvent) => {
     e.preventDefault();
     setLocalActionError(undefined);
-    const targetWS = connMode === 'hub_relay' ? buildRelayWSURL(effectiveHubBase) : wsUrl.trim();
+    const targetWS = buildRelayWSURL(effectiveHubBase);
     if (!trimmedNodeId || !targetWS || !username.trim() || !privateKeyPem.trim()) {
       return;
     }
-    if (connMode === 'hub_relay' && !relayTicket.trim()) {
-      setLocalActionError('应急模式需先提供 60s Relay Ticket（可展开上方中继配置粘贴）。');
+    if (expectedMode === 'agent_tunnel') {
+      setLocalActionError('agent_tunnel 强制要求 Passkey 身份密钥作为门禁，不能使用本地私钥模式。');
       return;
     }
-    if (connMode === 'hub_relay' && expectedMode === 'agent_tunnel') {
-      setLocalActionError('agent_tunnel 强制要求 Passkey 身份密钥作为门禁，应急本地私钥模式仅限 direct_tcp。');
+    if (!relayTicket.trim() || ticketExpired) {
+      setLocalActionError('免 Passkey 模式需要有效的 60s 中继票据，请在上方展开并粘贴大盘签发的票据。');
       return;
     }
     const payload: ConnectFormValues = {
@@ -411,9 +465,9 @@ export function ConnectPanel({
       username: username.trim(),
       privateKeyPem,
       passphrase,
-      relayTicket: connMode === 'hub_relay' ? relayTicket.trim() : undefined,
-      expectedMode: connMode === 'hub_relay' ? 'direct_tcp' : undefined,
-      // Emergency direct_tcp mode NEVER reuses local login key as an agent_tunnel gate key.
+      relayTicket: relayTicket.trim(),
+      expectedMode: 'direct_tcp',
+      // Local direct_tcp mode NEVER reuses local login key as an agent_tunnel gate key.
       allowLoginKeyAsGate: false,
     };
     setPrivateKeyPem('');
@@ -426,7 +480,7 @@ export function ConnectPanel({
     onConnect(payload);
   };
 
-  const isEmergencyActive = connMode === 'direct_ws' || emergencyMode;
+  const customKeyMissing = !isDirectTCP && useCustomLoginKey && !customLoginPem.trim();
   const canSubmitPasskey =
     wasmStatus === 'ready' &&
     !connecting &&
@@ -434,16 +488,24 @@ export function ConnectPanel({
     trimmedNodeId.length > 0 &&
     username.trim().length > 0 &&
     effectiveHubBase.length > 0 &&
-    (!useCustomLoginKey || customLoginPem.trim().length > 0);
+    !customKeyMissing;
   const canSubmitLocal =
     wasmStatus === 'ready' &&
     !connecting &&
+    !isAgentTunnel &&
     trimmedNodeId.length > 0 &&
     username.trim().length > 0 &&
     privateKeyPem.trim().length > 0 &&
-    (connMode === 'direct_ws'
-      ? wsUrl.trim().length > 0
-      : effectiveHubBase.length > 0 && relayTicket.trim().length > 0 && !ticketExpired);
+    effectiveHubBase.length > 0 &&
+    relayTicket.trim().length > 0 &&
+    !ticketExpired;
+
+  const nodeHintsMatch = Boolean(initialHints?.nodeId && trimmedNodeId === initialHints.nodeId);
+  const modeSummary = isAgentTunnel
+    ? '127.0.0.1:22（节点本地门禁）'
+    : isDirectTCP && nodeHintsMatch && initialHints?.sshHost
+      ? `${initialHints.sshHost}:${initialHints.sshPort ?? 22}`
+      : '目标地址由 Hub 节点配置决定';
 
   return (
     <div className="min-h-full w-full flex flex-col items-center justify-center px-4 py-8">
@@ -456,7 +518,7 @@ export function ConnectPanel({
                 onClick={onToggleSidebar}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-sky-500/50"
               >
-                Terminals ({sessionCount})
+                终端 ({sessionCount})
               </button>
             )}
             <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-500/10 text-sky-400">
@@ -464,11 +526,9 @@ export function ConnectPanel({
             </div>
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-slate-100">
-                server-hub Trusted WebSSH
+                server-hub WebSSH
               </h1>
-              <p className="text-xs text-slate-400">
-                Route B standalone client · Passkey 2FA &amp; encrypted SSH identity
-              </p>
+              <p className="text-xs text-slate-400">端到端加密独立终端</p>
             </div>
           </div>
 
@@ -482,6 +542,7 @@ export function ConnectPanel({
               我的 SSH 身份
             </button>
             <div
+              title={wasmVersion ? `WASM ${wasmVersion}` : 'WASM ready'}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
                 wasmStatus === 'ready'
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
@@ -499,22 +560,16 @@ export function ConnectPanel({
                       : 'bg-amber-400 animate-pulse'
                 }`}
               />
-              {wasmStatus === 'ready' && `WASM ready (${wasmVersion ?? 'ok'})`}
-              {wasmStatus === 'loading' && 'Loading Go WASM…'}
-              {wasmStatus === 'error' && 'WASM load failed'}
+              {wasmStatus === 'ready' && 'WASM 就绪'}
+              {wasmStatus === 'loading' && '加载 WASM…'}
+              {wasmStatus === 'error' && 'WASM 加载失败'}
             </div>
           </div>
         </header>
 
-        <div className="flex items-start gap-2.5 rounded-xl border border-sky-500/25 bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-200/90">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-          <p className="leading-relaxed">
-            Private keys, PRF outputs, DEKs, tickets, and passphrases stay strictly in memory —
-            never stored in <code className="font-mono text-sky-300">localStorage</code>,{' '}
-            <code className="font-mono text-sky-300">sessionStorage</code>, or IndexedDB.{' '}
-            <code className="font-mono text-sky-300">agent_tunnel</code> enforces your
-            Passkey-unlocked SSH identity as the Gate Key; SSHv2 keepalive runs every 60s (max 3).
-          </p>
+        <div className="flex items-center gap-2 rounded-xl border border-sky-500/25 bg-sky-950/30 px-3.5 py-2 text-xs text-sky-200/90">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-sky-400" />
+          <span>密钥与票据仅驻留内存，不写入本地存储；SSHv2 端到端加密。</span>
         </div>
 
         {(wasmError || connectError || localActionError) && (
@@ -525,77 +580,29 @@ export function ConnectPanel({
         )}
 
         <form
-          onSubmit={isEmergencyActive ? handleLocalSubmit : (e) => void handlePasskeyConnect(e)}
+          onSubmit={isLocalKeyOnly ? handleLocalSubmit : (e) => void handlePasskeyConnect(e)}
           autoComplete="off"
           className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 shadow-xl shadow-black/30 space-y-4"
         >
-          {/* Connection Mode Switcher */}
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1 text-xs">
-            <button
-              type="button"
-              onClick={() => setConnMode('hub_relay')}
-              className={`rounded-lg px-3 py-1.5 font-medium transition ${
-                connMode === 'hub_relay'
-                  ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Hub Relay (Route B)
-            </button>
-            <button
-              type="button"
-              onClick={() => setConnMode('direct_ws')}
-              className={`rounded-lg px-3 py-1.5 font-medium transition ${
-                connMode === 'direct_ws'
-                  ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Direct WS (Local PoC)
-            </button>
-          </div>
-
-          {connMode === 'hub_relay' && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="rounded border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] text-sky-300">
-                  {initialHints?.sshMode === 'direct_tcp'
-                    ? 'direct_tcp'
-                    : initialHints?.sshMode === 'agent_tunnel'
-                      ? 'agent_tunnel'
-                      : 'Hub Node Policy'}
-                </span>
-                <span className="font-mono text-slate-200 truncate">
-                  {initialHints?.sshMode === 'agent_tunnel'
-                    ? '127.0.0.1:22 (via Agent local gate)'
-                    : initialHints?.sshMode === 'direct_tcp' && initialHints?.sshHost
-                      ? `${initialHints.sshHost}:${initialHints.sshPort ?? 22}`
-                      : 'target resolved by Hub node config'}
-                </span>
-              </div>
-              {initialHints?.sshMode === 'direct_tcp' && initialHints?.sshHost && (
-                <span className="text-[10px] text-slate-500">pre-registered target</span>
-              )}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="rounded border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] text-sky-300">
+                {expectedMode ?? 'Hub 中继'}
+              </span>
+              <span className="font-mono text-slate-200 truncate">{modeSummary}</span>
             </div>
-          )}
+          </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="node-id" className="text-xs font-medium text-slate-300">
-                  Node ID (immutable trust key)
-                </label>
-                {nodeIdFromUrlHint && (
-                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
-                    untrusted URL hint
-                  </span>
-                )}
-              </div>
+              <label htmlFor="node-id" className="text-xs font-medium text-slate-300">
+                Node ID
+              </label>
               <input
                 id="node-id"
                 type="text"
                 value={nodeId}
-                onChange={(e) => setNodeId(e.target.value)}
+                onChange={(e) => handleNodeIdChange(e.target.value)}
                 spellCheck={false}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
               />
@@ -603,7 +610,7 @@ export function ConnectPanel({
 
             <div className="space-y-1.5">
               <label htmlFor="username" className="text-xs font-medium text-slate-300">
-                SSH Username
+                SSH 用户名
               </label>
               <input
                 id="username"
@@ -629,7 +636,7 @@ export function ConnectPanel({
                 <div className="flex items-center gap-2 min-w-0">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
                   <div className="min-w-0">
-                    <span className="font-medium">Pinned ({pinnedForNode.keyType}): </span>
+                    <span className="font-medium">已固定指纹 ({pinnedForNode.keyType})：</span>
                     <code className="font-mono break-all text-emerald-300">
                       {pinnedForNode.fingerprint}
                     </code>
@@ -641,153 +648,248 @@ export function ConnectPanel({
                   className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-rose-500/50 hover:text-rose-300"
                 >
                   <Trash2 className="h-3 w-3" />
-                  Delete Pin
+                  移除
                 </button>
               </>
             ) : (
               <div className="flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
-                <span>Unverified node — first connection requires manual fingerprint approval.</span>
+                <span>首次连接需手动核验主机指纹</span>
               </div>
             )}
           </div>
 
-          {connMode === 'hub_relay' ? (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setRelayExpandedOverride(!relayExpanded)}
-                className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs hover:bg-slate-800/40"
-              >
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <Ticket className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                  <span className="font-medium text-slate-200">Hub Relay &amp; Ticket</span>
-                  <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 truncate">
-                    Hub: {formatHubHost(effectiveHubUrl)}
-                  </span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                      !relayTicket.trim()
+          {/* Relay & Ticket collapsible section */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setRelayExpandedOverride(!relayExpanded)}
+              className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs hover:bg-slate-800/40"
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <Ticket className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <span className="font-medium text-slate-200">Hub 中继与票据</span>
+                <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 truncate">
+                  {formatHubHost(effectiveHubUrl)}
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                    !relayTicket.trim()
+                      ? isLocalKeyOnly
                         ? 'bg-amber-500/15 text-amber-300'
-                        : ticketExpired
-                          ? 'bg-rose-500/15 text-rose-300'
-                          : 'bg-emerald-500/15 text-emerald-300'
-                    }`}
-                  >
-                    {!relayTicket.trim()
-                      ? 'Ticket auto-fetched via Passkey'
+                        : 'bg-sky-500/15 text-sky-300'
                       : ticketExpired
-                        ? 'Ticket expired'
-                        : ticketRemainingSec !== null
-                          ? `Ticket ready · ${ticketRemainingSec}s`
-                          : 'Ticket ready'}
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-emerald-500/15 text-emerald-300'
+                  }`}
+                >
+                  {!relayTicket.trim()
+                    ? isLocalKeyOnly
+                      ? '需粘贴 60s 票据'
+                      : '连接时自动签发'
+                    : ticketExpired
+                      ? '票据已过期'
+                      : ticketRemainingSec !== null
+                        ? `票据有效 · ${ticketRemainingSec}s`
+                        : '票据就绪'}
+                </span>
+              </div>
+              {relayExpanded ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+              )}
+            </button>
+
+            {relayExpanded && (
+              <div className="border-t border-slate-800 p-3.5 space-y-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-slate-300">Hub Origin URL</label>
+                    {hubOriginLocked && (
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                        已由配置锁定
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={effectiveHubUrl}
+                    readOnly={hubOriginLocked}
+                    onChange={(e) => handleHubUrlChange(e.target.value)}
+                    placeholder="https://monitor.example.com"
+                    spellCheck={false}
+                    className={`w-full rounded-lg border px-3 py-2 font-mono text-xs focus:outline-none ${
+                      hubOriginLocked
+                        ? 'border-slate-800 bg-slate-900/80 text-slate-400 cursor-not-allowed'
+                        : 'border-slate-700 bg-slate-950 text-slate-100 focus:border-sky-500'
+                    }`}
+                  />
+                  {hubOriginLocked && !effectiveHubBase && (
+                    <p className="text-[11px] text-rose-300">
+                      未配置 Hub Origin，请在服务器部署 /config.yaml（设置 hub_origin）或注入
+                      VITE_HUB_ORIGIN。
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="flex items-center gap-1.5 font-medium text-slate-300">
+                    <Ticket className="h-3.5 w-3.5 text-sky-400" />
+                    60s 单次中继票据
+                  </span>
+                  <button
+                    type="button"
+                    disabled={issuingTicket}
+                    onClick={() => void handleIssueTicketWithPasskey()}
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                  >
+                    {issuingTicket ? '验证中…' : '用 Passkey 签发票据'}
+                  </button>
+                </div>
+
+                <input
+                  type="password"
+                  value={relayTicket}
+                  onChange={(e) => {
+                    setRelayTicket(e.target.value);
+                    setTicketExpiresAt(null);
+                  }}
+                  placeholder={
+                    isLocalKeyOnly
+                      ? '请粘贴从监控大盘签发的 rly_... 票据'
+                      : 'rly_...（留空则连接时通过 Passkey 自动签发）'
+                  }
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                />
+                {ticketMsg && <p className="font-mono text-[11px] text-amber-300">{ticketMsg}</p>}
+              </div>
+            )}
+          </div>
+
+          {/* Auth section */}
+          {isDirectTCP ? (
+            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-800 bg-slate-950 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalActionError(undefined);
+                    setLocalKeyOnlyMode(false);
+                  }}
+                  className={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                    !isLocalKeyOnly
+                      ? 'border border-sky-500/40 bg-sky-500/20 text-sky-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Passkey 身份（自动解锁）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalActionError(undefined);
+                    setLocalKeyOnlyMode(true);
+                  }}
+                  className={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                    isLocalKeyOnly
+                      ? 'border border-sky-500/40 bg-sky-500/20 text-sky-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  本地私钥（免 Passkey）
+                </button>
+              </div>
+
+              {!isLocalKeyOnly ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex items-center gap-2 text-slate-200">
+                    <Fingerprint className="h-4 w-4 text-sky-400" />
+                    <span>使用 Passkey 解锁并登录目标主机</span>
+                  </div>
+                  <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-300">
+                    {bundle ? `已就绪 · ${bundle.wrappers.length} 把凭据` : '连接时自动解锁'}
                   </span>
                 </div>
-                {relayExpanded ? (
-                  <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
-                )}
-              </button>
-
-              {relayExpanded && (
-                <div className="border-t border-slate-800 p-3.5 space-y-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-medium text-slate-300">Hub Origin URL</label>
-                      {hubOriginLocked && (
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                          Locked by /config.yaml
-                        </span>
-                      )}
+              ) : (
+                <div className="space-y-3 pt-0.5">
+                  {!isRelayReady && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200">
+                      免 Passkey 连接需要有效 60s 中继票据，请在上方粘贴大盘签发的票据。
                     </div>
-                    <input
-                      type="text"
-                      value={effectiveHubUrl}
-                      readOnly={hubOriginLocked}
-                      onChange={(e) => handleHubUrlChange(e.target.value)}
-                      placeholder="https://monitor.example.com"
-                      spellCheck={false}
-                      className={`w-full rounded-lg border px-3 py-2 font-mono text-xs focus:outline-none ${
-                        hubOriginLocked
-                          ? 'border-slate-800 bg-slate-900/80 text-slate-400 cursor-not-allowed'
-                          : 'border-slate-700 bg-slate-950 text-slate-100 focus:border-sky-500'
-                      }`}
-                    />
-                    {hubOriginLocked && !effectiveHubBase && (
-                      <p className="text-[11px] text-rose-300">
-                        生产模式未配置固定 Hub Origin，请在服务器 B 部署 /config.yaml（设置
-                        hub_origin）或构建时注入 VITE_HUB_ORIGIN。
-                      </p>
+                  )}
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-300">
+                        SSH 私钥（仅驻留内存）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowKeyPaste((v) => !v)}
+                        className="text-[11px] text-sky-400 hover:text-sky-300"
+                      >
+                        {showKeyPaste ? '收起输入框' : '粘贴 PEM'}
+                      </button>
+                    </div>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-slate-700 bg-slate-950/80 px-3.5 py-2.5 text-xs hover:border-sky-500/60">
+                      <span className="flex items-center gap-2 text-slate-300 truncate">
+                        <Upload className="h-4 w-4 shrink-0 text-sky-400" />
+                        {keyFileName
+                          ? `已载入：${keyFileName}`
+                          : privateKeyPem
+                            ? '已载入私钥'
+                            : '选择本地 SSH 私钥文件'}
+                      </span>
+                      <input
+                        type="file"
+                        onChange={(e) => void handleFileChange(e, 'local')}
+                        className="sr-only"
+                      />
+                      <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200">
+                        浏览
+                      </span>
+                    </label>
+
+                    {showKeyPaste && (
+                      <textarea
+                        rows={4}
+                        value={privateKeyPem}
+                        onChange={(e) => {
+                          setPrivateKeyPem(e.target.value);
+                          setKeyFileName('');
+                        }}
+                        placeholder="-----BEGIN ... PRIVATE KEY-----"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100"
+                      />
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="flex items-center gap-1.5 font-medium text-slate-300">
-                      <Ticket className="h-3.5 w-3.5 text-sky-400" />
-                      60s Single-Use Relay Ticket
-                    </span>
-                    <button
-                      type="button"
-                      disabled={issuingTicket}
-                      onClick={() => void handleIssueTicketWithPasskey()}
-                      className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
-                    >
-                      {issuingTicket ? '验证中…' : '用 Passkey 签发 60s 票据'}
-                    </button>
+                  <div className="space-y-1.5">
+                    <label htmlFor="passphrase" className="text-xs font-medium text-slate-300">
+                      私钥口令（可选）
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                      <input
+                        id="passphrase"
+                        type="password"
+                        value={passphrase}
+                        onChange={(e) => setPassphrase(e.target.value)}
+                        placeholder="连接后立即清空"
+                        autoComplete="new-password"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 pl-9 pr-3 py-2 text-sm text-slate-100"
+                      />
+                    </div>
                   </div>
-
-                  <input
-                    type="password"
-                    value={relayTicket}
-                    onChange={(e) => {
-                      setRelayTicket(e.target.value);
-                      setTicketExpiresAt(null);
-                    }}
-                    placeholder="rly_...（留空则连接时通过 Passkey 自动签发）"
-                    autoComplete="off"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-                  />
-                  {ticketMsg && <p className="font-mono text-[11px] text-amber-300">{ticketMsg}</p>}
                 </div>
               )}
             </div>
-          ) : (
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="ws-url" className="text-xs font-medium text-slate-300">
-                  Relay WebSocket URL
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setWsUrl('ws://127.0.0.1:18080/ws')}
-                    className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:border-sky-500/50"
-                  >
-                    /ws
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWsUrl('ws://127.0.0.1:18080/ws-tamper')}
-                    className="rounded border border-amber-500/30 bg-amber-950/30 px-2 py-0.5 font-mono text-[10px] text-amber-300"
-                  >
-                    /ws-tamper (PoC)
-                  </button>
-                </div>
-              </div>
-              <input
-                id="ws-url"
-                type="text"
-                value={wsUrl}
-                onChange={(e) => setWsUrl(e.target.value)}
-                spellCheck={false}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
-              />
-            </div>
-          )}
-
-          {/* Primary Passkey Identity Mode (Hub Relay default) */}
-          {connMode === 'hub_relay' && !emergencyMode && (
+          ) : !isLocalKeyOnly ? (
             <div className="space-y-3 rounded-xl border border-sky-500/25 bg-slate-950/60 p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -795,14 +897,11 @@ export function ConnectPanel({
                   <span className="font-medium text-slate-100">Passkey SSH 身份（自动解锁）</span>
                 </div>
                 <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-300">
-                  {bundle
-                    ? `加密身份已就绪 · ${bundle.wrappers.length} 把凭据`
-                    : '连接时验证 Passkey 并拉取'}
+                  {bundle ? `已就绪 · ${bundle.wrappers.length} 把凭据` : '连接时自动解锁'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                <strong>Gate Key（门禁）</strong>强制使用 Passkey 解锁的 SSH 身份私钥；
-                <strong>SSH 登录私钥</strong>默认复用同一把密钥，也可下方自定义独立本地私钥实现严格双钥分离。
+                门禁强制使用 Passkey 身份；SSH 登录默认复用，也可自定义独立私钥。
               </p>
 
               <label className="flex items-center gap-2 cursor-pointer text-[11px] text-slate-300">
@@ -812,29 +911,29 @@ export function ConnectPanel({
                   onChange={(e) => setUseCustomLoginKey(e.target.checked)}
                   className="rounded border-slate-600 bg-slate-900"
                 />
-                <span>自定义 SSH 登录私钥（留空则使用 Passkey 身份私钥）</span>
+                <span>自定义 SSH 登录私钥（双钥分离）</span>
               </label>
 
               {useCustomLoginKey && (
                 <div className="space-y-2 border-t border-slate-800 pt-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-slate-300">SSH Private Key (memory-only)</span>
+                    <span className="text-[11px] text-slate-300">SSH 私钥（仅驻留内存）</span>
                     <button
                       type="button"
                       onClick={() => setShowCustomPaste((v) => !v)}
                       className="text-[11px] text-sky-400 hover:text-sky-300"
                     >
-                      {showCustomPaste ? 'Hide paste box' : 'Paste PEM instead'}
+                      {showCustomPaste ? '收起输入框' : '粘贴 PEM'}
                     </button>
                   </div>
                   <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-slate-700 bg-slate-950/80 px-3 py-2 text-xs hover:border-sky-500/60">
                     <span className="flex items-center gap-2 text-slate-300 truncate">
                       <Upload className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                       {customLoginName
-                        ? `Loaded: ${customLoginName}`
+                        ? `已载入：${customLoginName}`
                         : customLoginPem
-                          ? 'Custom login key loaded'
-                          : 'Choose local SSH private key file'}
+                          ? '已载入自定义私钥'
+                          : '选择本地 SSH 私钥文件'}
                     </span>
                     <input
                       type="file"
@@ -860,35 +959,28 @@ export function ConnectPanel({
                     type="password"
                     value={customLoginPass}
                     onChange={(e) => setCustomLoginPass(e.target.value)}
-                    placeholder="SSH Key Passphrase (optional)"
+                    placeholder="私钥口令（可选）"
                     autoComplete="new-password"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
                   />
                 </div>
               )}
             </div>
-          )}
-
-          {/* Local Private Key fields (Direct WS or Emergency direct_tcp fallback) */}
-          {isEmergencyActive && (
+          ) : (
             <div className="space-y-3">
-              {connMode === 'hub_relay' && (
-                <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200">
-                  应急本地私钥模式：仅限 <code className="font-mono">direct_tcp</code>（无 PRF 设备或 Passkey 全部丢失时使用）。
-                  <code className="font-mono">agent_tunnel</code> 仍强制要求 Passkey 身份私钥作为门禁。
-                </div>
-              )}
+              <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200">
+                应急本地私钥模式：仅限 <code className="font-mono">direct_tcp</code>，跳过
+                Passkey 验证，需提供有效 60s 中继票据。
+              </div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-300">
-                    SSH Private Key (memory-only)
-                  </span>
+                  <span className="text-xs font-medium text-slate-300">SSH 私钥（仅驻留内存）</span>
                   <button
                     type="button"
                     onClick={() => setShowKeyPaste((v) => !v)}
                     className="text-[11px] text-sky-400 hover:text-sky-300"
                   >
-                    {showKeyPaste ? 'Hide paste box' : 'Paste PEM instead'}
+                    {showKeyPaste ? '收起输入框' : '粘贴 PEM'}
                   </button>
                 </div>
 
@@ -896,10 +988,10 @@ export function ConnectPanel({
                   <span className="flex items-center gap-2 text-slate-300 truncate">
                     <Upload className="h-4 w-4 shrink-0 text-sky-400" />
                     {keyFileName
-                      ? `Loaded in memory: ${keyFileName}`
+                      ? `已载入：${keyFileName}`
                       : privateKeyPem
-                        ? 'Private key loaded in memory'
-                        : 'Choose local SSH private key file'}
+                        ? '已载入私钥'
+                        : '选择本地 SSH 私钥文件'}
                   </span>
                   <input
                     type="file"
@@ -907,7 +999,7 @@ export function ConnectPanel({
                     className="sr-only"
                   />
                   <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200">
-                    Browse
+                    浏览
                   </span>
                 </label>
 
@@ -929,7 +1021,7 @@ export function ConnectPanel({
 
               <div className="space-y-1.5">
                 <label htmlFor="passphrase" className="text-xs font-medium text-slate-300">
-                  SSH Key Passphrase (optional if unencrypted)
+                  私钥口令（可选）
                 </label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
@@ -938,7 +1030,7 @@ export function ConnectPanel({
                     type="password"
                     value={passphrase}
                     onChange={(e) => setPassphrase(e.target.value)}
-                    placeholder="Cleared immediately after connect"
+                    placeholder="连接后立即清空"
                     autoComplete="new-password"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 pl-9 pr-3 py-2 text-sm text-slate-100"
                   />
@@ -949,32 +1041,41 @@ export function ConnectPanel({
 
           <button
             type="submit"
-            disabled={isEmergencyActive ? !canSubmitLocal : !canSubmitPasskey}
+            disabled={isLocalKeyOnly ? !canSubmitLocal : !canSubmitPasskey}
             className="w-full rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
           >
             {connecting || unlockingPasskey
               ? unlockingPasskey
-                ? '等待 Passkey 解锁身份…'
-                : 'Connecting & Verifying Host Key…'
-              : isEmergencyActive
-                ? 'Connect End-to-End Encrypted SSH'
+                ? '等待 Passkey 验证…'
+                : '连接并核验主机指纹…'
+              : isLocalKeyOnly
+                ? '使用本地私钥连接'
                 : '使用 Passkey 解锁并连接'}
           </button>
 
-          {connMode === 'hub_relay' && (
+          {!isDirectTCP && (
             <div className="flex justify-center pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setLocalActionError(undefined);
-                  setEmergencyMode((v) => !v);
-                }}
-                className="text-[11px] text-slate-400 hover:text-slate-200 underline-offset-2 hover:underline"
-              >
-                {emergencyMode
-                  ? '返回 Passkey 自动解锁模式'
-                  : '应急本地私钥模式（仅限 direct_tcp，无 PRF / Passkey 全丢）'}
-              </button>
+              {isAgentTunnel ? (
+                <button
+                  type="button"
+                  disabled
+                  title="agent_tunnel 强制要求 Passkey 身份密钥作为门禁，不能切换至本地私钥模式"
+                  className="cursor-not-allowed text-[11px] text-slate-500"
+                >
+                  应急本地私钥模式（当前为 agent_tunnel，不可切换）
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalActionError(undefined);
+                    setLocalKeyOnlyMode((v) => !v);
+                  }}
+                  className="text-[11px] text-slate-400 hover:text-slate-200 underline-offset-2 hover:underline"
+                >
+                  {localKeyOnlyMode ? '返回 Passkey 自动解锁模式' : '应急本地私钥模式（仅限 direct_tcp）'}
+                </button>
+              )}
             </div>
           )}
         </form>
@@ -987,7 +1088,7 @@ export function ConnectPanel({
           >
             <span className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-slate-400" />
-              Trusted Host Keys (IndexedDB)
+              受信任主机指纹
               <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 tabular-nums">
                 {pinnedKeys.length}
               </span>
@@ -1002,9 +1103,7 @@ export function ConnectPanel({
           {showTrustList && (
             <div className="border-t border-slate-800 px-4 py-3 space-y-3">
               {pinnedKeys.length === 0 ? (
-                <p className="text-xs text-slate-500">
-                  No pinned host keys yet. Every node requires manual fingerprint verification.
-                </p>
+                <p className="text-xs text-slate-500">暂无已固定指纹，首次连接时需手动核验。</p>
               ) : (
                 <>
                   <ul className="space-y-2">
@@ -1030,7 +1129,7 @@ export function ConnectPanel({
                           className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-rose-500/50 hover:text-rose-300"
                         >
                           <Trash2 className="h-3 w-3" />
-                          Revoke
+                          移除
                         </button>
                       </li>
                     ))}
@@ -1042,7 +1141,7 @@ export function ConnectPanel({
                       className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-950/30 px-2.5 py-1.5 text-[11px] font-medium text-rose-300"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      Clear All Pinned Keys
+                      清空全部
                     </button>
                   </div>
                 </>

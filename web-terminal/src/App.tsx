@@ -228,7 +228,7 @@ export function App() {
         return;
       }
     }
-    document.title = 'server-hub Trusted WebSSH';
+    document.title = 'server-hub WebSSH';
   }, [activeView, sessions]);
 
   const handleDeleteHostKey = useCallback(
@@ -606,7 +606,6 @@ export function App() {
           <ConnectPanel
             initialNodeId={activeView.prefillNodeId ?? urlHints.nodeId ?? ''}
             prefillNonce={activeView.prefillNonce}
-            nodeIdFromUrlHint={Boolean(!activeView.prefillNodeId && urlHints.nodeId)}
             initialHints={urlHints}
             trustedHubOrigin={trustedHubOrigin}
             hubOriginLocked={hubOriginLocked}
