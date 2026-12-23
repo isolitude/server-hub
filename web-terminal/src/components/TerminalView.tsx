@@ -50,6 +50,198 @@ function applyCtrlModifier(ch: string): number | null {
   return null;
 }
 
+const TOUCH_SLOP_PX = 8;
+const FLING_MIN_VELOCITY = 0.3; // lines per frame
+const FLING_DECAY = 0.95;
+
+/**
+ * xterm.js only scrolls on wheel events, so translate vertical one-finger drags into scrolling.
+ * Normal buffer: scroll the scrollback directly. Alternate buffer (vim, less, tmux) or mouse
+ * tracking mode: dispatch line-mode wheel events so xterm sends arrow keys / mouse wheel reports
+ * exactly as it does for a real mouse wheel.
+ */
+function attachTouchScroll(container: HTMLElement, term: Terminal): () => void {
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let lastTime = 0;
+  let pendingLines = 0;
+  let velocity = 0; // lines per frame, positive = towards newer output
+  let dragging = false;
+  let tracking = false;
+  let flingRaf: number | null = null;
+
+  const cellHeight = () => {
+    const screen = term.element?.querySelector<HTMLElement>('.xterm-screen');
+    const h = screen?.clientHeight ?? container.clientHeight;
+    return term.rows > 0 && h > 0 ? h / term.rows : 16;
+  };
+
+  const scrollBy = (lines: number) => {
+    if (lines === 0) return;
+    const viaWheel =
+      term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none';
+    if (!viaWheel) {
+      term.scrollLines(lines);
+      return;
+    }
+    const target = term.element?.querySelector('.xterm-screen');
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const step = lines > 0 ? 1 : -1;
+    for (let i = 0; i < Math.abs(lines); i++) {
+      target.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: step,
+          deltaMode: WheelEvent.DOM_DELTA_LINE,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  };
+
+  const stopFling = () => {
+    if (flingRaf !== null) window.cancelAnimationFrame(flingRaf);
+    flingRaf = null;
+  };
+
+  const fling = () => {
+    velocity *= FLING_DECAY;
+    if (Math.abs(velocity) < FLING_MIN_VELOCITY) {
+      flingRaf = null;
+      return;
+    }
+    pendingLines += velocity;
+    const whole = Math.trunc(pendingLines);
+    pendingLines -= whole;
+    scrollBy(whole);
+    flingRaf = window.requestAnimationFrame(fling);
+  };
+
+  let startTime = 0;
+  let stoppedFling = false;
+
+  const onTouchStart = (e: TouchEvent) => {
+    stoppedFling = flingRaf !== null;
+    stopFling();
+    if (e.touches.length !== 1) {
+      // Multi-touch (pinch zoom etc.): leave it to the browser.
+      tracking = false;
+      return;
+    }
+    // Cancel the native gesture so the browser never synthesizes mousedown/click from this
+    // touch. Those are what focus xterm's textarea and pop up the soft keyboard; a real tap
+    // is detected in onTouchEnd and focuses explicitly.
+    e.preventDefault();
+    const t = e.touches[0];
+    startX = t.clientX;
+    startY = lastY = t.clientY;
+    startTime = lastTime = e.timeStamp;
+    pendingLines = 0;
+    velocity = 0;
+    dragging = false;
+    tracking = true;
+  };
+
+  const onTouchMove = (e: TouchEvent) => {
+    if (!tracking || e.touches.length !== 1) return;
+    e.preventDefault();
+    const t = e.touches[0];
+    if (!dragging) {
+      const dx = Math.abs(t.clientX - startX);
+      const dy = Math.abs(t.clientY - startY);
+      if (dx < TOUCH_SLOP_PX && dy < TOUCH_SLOP_PX) return;
+      dragging = true; // any movement past slop means "not a tap"
+      lastY = t.clientY;
+      if (dy < dx) return;
+    }
+    const lines = (lastY - t.clientY) / cellHeight();
+    const dt = Math.max(1, e.timeStamp - lastTime);
+    velocity = 0.8 * ((lines / dt) * 16) + 0.2 * velocity;
+    lastY = t.clientY;
+    lastTime = e.timeStamp;
+    pendingLines += lines;
+    const whole = Math.trunc(pendingLines);
+    pendingLines -= whole;
+    scrollBy(whole);
+  };
+
+  // Soft keyboard control. On Android Chrome the keyboard is re-shown for an already-focused
+  // textarea on many touch interactions, without any new focus event, so focus juggling cannot
+  // stop it. inputmode="none" tells the browser to never show a virtual keyboard for the element
+  // (physical keyboards keep working). It is lifted only by a deliberate tap, and restored once
+  // the user dismisses the keyboard.
+  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  const vv = window.visualViewport;
+  const baselineByOrientation = new Map<string, number>();
+  let keyboardOpen = false;
+
+  const setKeyboardAllowed = (allowed: boolean) => {
+    const textarea = term.textarea;
+    if (!coarse || !textarea) return;
+    if (allowed) textarea.removeAttribute('inputmode');
+    else textarea.setAttribute('inputmode', 'none');
+  };
+  setKeyboardAllowed(false);
+
+  const onViewportResize = () => {
+    if (!vv) return;
+    const key = window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
+    const baseline = Math.max(baselineByOrientation.get(key) ?? 0, vv.height);
+    baselineByOrientation.set(key, baseline);
+    const open = vv.height < baseline - 120;
+    if (keyboardOpen && !open) setKeyboardAllowed(false); // user dismissed it
+    keyboardOpen = open;
+  };
+  onViewportResize();
+  vv?.addEventListener('resize', onViewportResize);
+  const onTextareaBlur = () => setKeyboardAllowed(false);
+  term.textarea?.addEventListener('blur', onTextareaBlur);
+
+  const focusForTyping = () => {
+    const textarea = term.textarea;
+    // Re-focus so the browser re-evaluates inputmode and shows the keyboard. Blur first: the
+    // blur handler resets inputmode, so it must be lifted after the blur and before focus.
+    if (textarea && document.activeElement === textarea) textarea.blur();
+    setKeyboardAllowed(true);
+    term.focus();
+  };
+
+  const onTouchEnd = (e: TouchEvent) => {
+    if (!tracking) return;
+    tracking = false;
+    e.preventDefault();
+    if (!dragging) {
+      // A tap that only stopped a fling, or a long press, should not open the keyboard.
+      if (e.type === 'touchend' && !stoppedFling && e.timeStamp - startTime < 500) {
+        focusForTyping();
+      }
+      return;
+    }
+    if (e.timeStamp - lastTime < 100 && Math.abs(velocity) >= FLING_MIN_VELOCITY) {
+      flingRaf = window.requestAnimationFrame(fling);
+    }
+  };
+
+  container.addEventListener('touchstart', onTouchStart, { passive: false });
+  container.addEventListener('touchmove', onTouchMove, { passive: false });
+  container.addEventListener('touchend', onTouchEnd, { passive: false });
+  container.addEventListener('touchcancel', onTouchEnd, { passive: false });
+
+  return () => {
+    stopFling();
+    vv?.removeEventListener('resize', onViewportResize);
+    term.textarea?.removeEventListener('blur', onTextareaBlur);
+    container.removeEventListener('touchstart', onTouchStart);
+    container.removeEventListener('touchmove', onTouchMove);
+    container.removeEventListener('touchend', onTouchEnd);
+    container.removeEventListener('touchcancel', onTouchEnd);
+  };
+}
+
 export function TerminalView({
   isActive,
   nodeId,
@@ -213,6 +405,8 @@ export function TerminalView({
       }, 80);
     };
 
+    const disposeTouchScroll = attachTouchScroll(container, term);
+
     const observer = new ResizeObserver(scheduleResize);
     observer.observe(container);
     window.addEventListener('resize', scheduleResize);
@@ -223,6 +417,7 @@ export function TerminalView({
       }
       window.removeEventListener('resize', scheduleResize);
       observer.disconnect();
+      disposeTouchScroll();
       onBindDataReceiver(null);
       titleDisposable.dispose();
       dataDisposable.dispose();
@@ -256,9 +451,9 @@ export function TerminalView({
     }
   }, [fontSize]);
 
+  // Key bar actions must not call term.focus(): focusing xterm's textarea pops up the soft keyboard.
   const handleSendSequence = (seq: string) => {
     onWrite(textEncoder.encode(seq));
-    termRef.current?.focus();
   };
 
   const handlePaste = async () => {
@@ -270,7 +465,6 @@ export function TerminalView({
     } catch {
       // Ignore denied clipboard permissions.
     }
-    termRef.current?.focus();
   };
 
   const shortFp =
@@ -385,7 +579,16 @@ export function TerminalView({
       </header>
 
       <div className="relative flex-1 min-h-0 w-full" onClick={() => termRef.current?.focus()}>
-        <div ref={containerRef} className="h-full w-full p-1" />
+        {/*
+          touch-pinch-zoom: browser may only pinch here; panning is handled by attachTouchScroll.
+          Row text is pointer-events:none so a touch always targets a persistent element. xterm
+          re-creates row spans while scrolling, and touch events sent to a removed span never
+          bubble back here, which lets the browser treat the finger lift as a tap.
+        */}
+        <div
+          ref={containerRef}
+          className="h-full w-full p-1 touch-pinch-zoom [&_.xterm-rows]:pointer-events-none"
+        />
 
         {closedReason && (
           <div className="absolute inset-x-4 bottom-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-slate-950/95 px-4 py-3 text-xs shadow-2xl">
