@@ -10,7 +10,7 @@ import { RegisterNodeModal } from './components/RegisterNodeModal';
 import { AuditLogModal } from './components/AuditLogModal';
 import { SilenceModal } from './components/SilenceModal';
 import { Badge } from './components/ui/badge';
-import { Button } from './components/ui/button';
+import { Button, ButtonLabel } from './components/ui/button';
 import { Dialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
 
@@ -215,31 +215,42 @@ export function App() {
 
   const selectedNode = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) ?? null : null;
   const settingsNode = settingsNodeId ? nodes.find((n) => n.id === settingsNodeId) ?? null : null;
+  const wsLabel =
+    wsState === 'connected' ? '实时流在线' : wsState === 'reconnecting' ? '重连中' : '未连接';
 
   return (
     <div className="min-h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-950/90">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-          <div className="flex items-center gap-2.5">
-            <Activity className="h-5 w-5 text-sky-500" />
-            <span className="text-sm font-semibold tracking-tight">server-hub</span>
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-1 gap-y-2 px-3 py-2 md:gap-2 md:px-4 md:py-2.5">
+          <div className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
+            <Activity className="h-5 w-5 shrink-0 text-sky-500" />
+            <span className="truncate text-sm font-semibold tracking-tight">server-hub</span>
             <Badge
               tone={
                 wsState === 'connected' ? 'online' : wsState === 'reconnecting' ? 'warn' : 'neutral'
               }
+              title={wsLabel}
+              aria-label={wsLabel}
+              className="px-1.5 py-1 md:px-2 md:py-0.5"
             >
-              {wsState === 'connected'
-                ? '实时流在线'
-                : wsState === 'reconnecting'
-                  ? '重连中'
-                  : '未连接'}
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  wsState === 'connected'
+                    ? 'bg-emerald-500'
+                    : wsState === 'reconnecting'
+                      ? 'animate-pulse bg-amber-500'
+                      : 'bg-slate-400'
+                }`}
+              />
+              <span className="hidden md:inline">{wsLabel}</span>
             </Badge>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-0.5 sm:gap-1 md:gap-1.5">
             <Button
               variant="ghost"
               size="sm"
+              iconOnMobile
               onClick={() => {
                 setChangePwdError(undefined);
                 setCurrentPassword('');
@@ -248,52 +259,85 @@ export function App() {
                 setShowChangePassword(true);
               }}
               title="修改管理员密码并撤销全部会话"
+              aria-label="修改管理员密码并撤销全部会话"
             >
               <Lock className="h-3.5 w-3.5" />
-              改密
+              <ButtonLabel>改密</ButtonLabel>
             </Button>
             <Button
               variant="ghost"
               size="sm"
+              iconOnMobile
               onClick={() => {
                 setResetError(undefined);
                 setResetPassword('');
                 setShowResetPasskey(true);
               }}
               title="恢复后重置 Passkey 与 SSH 身份"
+              aria-label="重置 Passkey 与 SSH 身份"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              重置 Passkey
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setShowSilence(true)}>
-              <BellOff className="h-3.5 w-3.5" />
-              静默
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setShowAudit(true)}>
-              <ScrollText className="h-3.5 w-3.5" />
-              审计
+              <ButtonLabel>重置 Passkey</ButtonLabel>
             </Button>
             <Button
               variant="ghost"
               size="sm"
-              title="Toggle theme"
+              iconOnMobile
+              onClick={() => setShowSilence(true)}
+              title="告警维护静默"
+              aria-label="告警维护静默"
+            >
+              <BellOff className="h-3.5 w-3.5" />
+              <ButtonLabel>静默</ButtonLabel>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnMobile
+              onClick={() => setShowAudit(true)}
+              title="安全审计日志"
+              aria-label="安全审计日志"
+            >
+              <ScrollText className="h-3.5 w-3.5" />
+              <ButtonLabel>审计</ButtonLabel>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnMobile
+              title={dark ? '切换浅色主题' : '切换深色主题'}
+              aria-label={dark ? '切换浅色主题' : '切换深色主题'}
               onClick={() => setDark((d) => !d)}
             >
               {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </Button>
-            <Button variant="ghost" size="sm" onClick={handleRevokeAll} title="踢下线所有会话">
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnMobile
+              onClick={handleRevokeAll}
+              title="踢下线所有会话"
+              aria-label="踢下线所有会话"
+            >
               <ShieldOff className="h-3.5 w-3.5" />
-              踢全端
+              <ButtonLabel>踢全端</ButtonLabel>
             </Button>
-            <Button variant="secondary" size="sm" onClick={handleLogout}>
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnMobile
+              onClick={handleLogout}
+              title="注销登录"
+              aria-label="注销登录"
+            >
               <LogOut className="h-3.5 w-3.5" />
-              注销
+              <ButtonLabel>注销</ButtonLabel>
             </Button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-5">
+      <main className="mx-auto max-w-7xl px-3 py-4 md:px-4 md:py-5">
         {selectedNode ? (
           <NodeDetail
             node={selectedNode}

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Server, Cpu, Plus, Network, HardDrive, Settings } from 'lucide-react';
 import { formatBytes, formatRate, type NodeView } from '../lib/api';
 import { Badge } from './ui/badge';
-import { Button } from './ui/button';
+import { Button, ButtonLabel } from './ui/button';
 import { Card } from './ui/card';
 
 interface ClusterOverviewProps {
@@ -53,8 +53,8 @@ export function ClusterOverview({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 md:gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs md:gap-3">
           <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
             <span className="text-slate-500">节点在线</span>
             <span className="ml-2 font-mono font-semibold tabular-nums text-emerald-500">
@@ -67,27 +67,34 @@ export function ClusterOverview({
               {gpuCount}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {groups.map((g) => (
-              <button
-                key={g}
-                type="button"
-                onClick={() => setGroupFilter(g)}
-                className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                  groupFilter === g
-                    ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-300'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
-                }`}
-              >
-                {g === 'all' ? '全部分组' : g}
-              </button>
-            ))}
-          </div>
         </div>
 
-        <Button onClick={onOpenRegister}>
-          <Plus className="h-3.5 w-3.5" />
-          注册新节点
+        <div className="order-3 flex w-full flex-wrap items-center gap-1 md:order-2 md:mr-auto md:w-auto">
+          {groups.map((g) => (
+            <button
+              key={g}
+              type="button"
+              onClick={() => setGroupFilter(g)}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                groupFilter === g
+                  ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
+              }`}
+            >
+              {g === 'all' ? '全部分组' : g}
+            </button>
+          ))}
+        </div>
+
+        <Button
+          iconOnMobile
+          title="注册新节点"
+          aria-label="注册新节点"
+          className="order-2 md:order-3"
+          onClick={onOpenRegister}
+        >
+          <Plus className="h-4 w-4 md:h-3.5 md:w-3.5" />
+          <ButtonLabel>注册新节点</ButtonLabel>
         </Button>
       </div>
 

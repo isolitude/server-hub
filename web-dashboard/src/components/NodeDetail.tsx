@@ -13,6 +13,7 @@ import {
   Check,
   Settings,
   Activity,
+  Loader2,
 } from 'lucide-react';
 import {
   api,
@@ -28,7 +29,7 @@ import {
   type SeriesPoint,
 } from '../lib/api';
 import { Badge } from './ui/badge';
-import { Button } from './ui/button';
+import { Button, ButtonLabel } from './ui/button';
 import { Card } from './ui/card';
 
 interface NodeDetailProps {
@@ -399,29 +400,37 @@ export function NodeDetail({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Button variant="secondary" size="sm" onClick={onBack}>
+      <div className="flex flex-wrap items-start justify-between gap-3 md:items-center">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5 md:flex-initial md:items-center md:gap-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnMobile
+            title="返回集群"
+            aria-label="返回集群"
+            className="mt-0.5 md:mt-0"
+            onClick={onBack}
+          >
             <ArrowLeft className="h-3.5 w-3.5" />
-            返回集群
+            <ButtonLabel>返回集群</ButtonLabel>
           </Button>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-semibold">{node.name}</h2>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
+              <h2 className="truncate text-base font-semibold">{node.name}</h2>
               <Badge tone={node.status === 'online' ? 'online' : 'offline'}>
                 {node.revoked_at ? 'revoked' : node.status}
               </Badge>
               <Badge tone="neutral">{node.group_name}</Badge>
             </div>
-            <div className="font-mono text-[11px] text-slate-500">
+            <div className="break-all font-mono text-[11px] text-slate-500 sm:break-normal">
               {node.id} · {node.latest?.sys?.os_pretty_name || node.os} ({node.arch}) · Agent{' '}
               {node.agent_version || '—'}
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 md:w-auto md:justify-end">
+          <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-slate-900 md:gap-1">
             {RANGES.map((r) => (
               <button
                 key={r}
@@ -438,27 +447,55 @@ export function NodeDetail({
             ))}
           </div>
 
-          <Button variant="secondary" size="sm" onClick={onOpenSettings}>
-            <Settings className="h-3.5 w-3.5" />
-            设置
-          </Button>
-          {canOpenTerminal && (
+          <div className="flex items-center gap-1.5">
             <Button
+              variant="secondary"
               size="sm"
-              disabled={openingTerminal}
-              onClick={() => void handleOpenInTerminal()}
-              className="border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
+              iconOnMobile
+              title="节点设置"
+              aria-label="节点设置"
+              onClick={onOpenSettings}
             >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {openingTerminal ? '签发票据中…' : '在独立终端打开'}
+              <Settings className="h-3.5 w-3.5" />
+              <ButtonLabel>设置</ButtonLabel>
             </Button>
-          )}
-          {!node.revoked_at && (
-            <Button variant="danger" size="sm" disabled={revoking} onClick={handleRevoke}>
-              <Ban className="h-3.5 w-3.5" />
-              吊销节点
-            </Button>
-          )}
+            {canOpenTerminal && (
+              <Button
+                size="sm"
+                iconOnMobile
+                disabled={openingTerminal}
+                title={openingTerminal ? '签发票据中…' : '在独立终端打开'}
+                aria-label={openingTerminal ? '签发票据中…' : '在独立终端打开'}
+                onClick={() => void handleOpenInTerminal()}
+                className="border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
+              >
+                {openingTerminal ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ExternalLink className="h-3.5 w-3.5" />
+                )}
+                <ButtonLabel>{openingTerminal ? '签发票据中…' : '在独立终端打开'}</ButtonLabel>
+              </Button>
+            )}
+            {!node.revoked_at && (
+              <Button
+                variant="danger"
+                size="sm"
+                iconOnMobile
+                disabled={revoking}
+                title="吊销节点"
+                aria-label="吊销节点"
+                onClick={handleRevoke}
+              >
+                {revoking ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Ban className="h-3.5 w-3.5" />
+                )}
+                <ButtonLabel>吊销节点</ButtonLabel>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -492,7 +529,7 @@ export function NodeDetail({
       {showTraffic && (
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
             <Activity className="h-4 w-4 text-sky-400" />
             月流量统计与配额监控
             {tSum && (
@@ -505,9 +542,16 @@ export function NodeDetail({
             <Badge tone={tSum?.enabled ? 'online' : 'neutral'}>
               {tSum?.enabled ? formatBillingMode(tSum.billing_mode) : '未启用配额告警'}
             </Badge>
-            <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnMobile
+              title="流量设置"
+              aria-label="流量设置"
+              onClick={onOpenSettings}
+            >
               <Settings className="h-3.5 w-3.5" />
-              流量设置
+              <ButtonLabel>流量设置</ButtonLabel>
             </Button>
           </div>
         </div>
@@ -653,14 +697,28 @@ export function NodeDetail({
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnMobile
+              title="编辑 SSH 设置"
+              aria-label="编辑 SSH 设置"
+              onClick={onOpenSettings}
+            >
               <Settings className="h-3.5 w-3.5" />
-              编辑设置
+              <ButtonLabel>编辑设置</ButtonLabel>
             </Button>
             {node.ssh_mode !== 'disabled' && (
-              <Button variant="secondary" size="sm" onClick={() => void handleIssueTicket()}>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnMobile
+                title="签发一次性票据"
+                aria-label="签发一次性票据"
+                onClick={() => void handleIssueTicket()}
+              >
                 <Ticket className="h-3.5 w-3.5" />
-                票据
+                <ButtonLabel>票据</ButtonLabel>
               </Button>
             )}
           </div>
@@ -675,15 +733,24 @@ export function NodeDetail({
                   href={fallbackLaunchURL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/20 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/30"
+                  title="打开终端"
+                  aria-label="打开终端"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded border border-sky-500/40 bg-sky-500/20 text-[11px] text-sky-300 hover:bg-sky-500/30 md:h-auto md:w-auto md:px-2 md:py-1"
                 >
-                  <ExternalLink className="h-3 w-3" />
-                  打开终端
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                  <ButtonLabel>打开终端</ButtonLabel>
                 </a>
               )}
-              <Button variant="ghost" size="sm" onClick={() => void handleCopyTicket()}>
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnMobile
+                title={copiedTicket ? '已复制' : '复制票据'}
+                aria-label={copiedTicket ? '已复制' : '复制票据'}
+                onClick={() => void handleCopyTicket()}
+              >
                 {copiedTicket ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                复制
+                <ButtonLabel>复制</ButtonLabel>
               </Button>
             </div>
           </div>
@@ -871,7 +938,7 @@ export function NodeDetail({
       {/* GPU UUID metrics & redacted process summaries */}
       {showGPU && node.latest?.gpus && node.latest.gpus.length > 0 && (
         <Card className="p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold">GPU 设备与脱敏进程摘要 (按 UUID 标识)</h3>
             <span className="inline-flex items-center gap-1 text-[10px] text-emerald-500">
               <ShieldAlert className="h-3 w-3" />

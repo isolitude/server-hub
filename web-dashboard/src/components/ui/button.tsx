@@ -1,9 +1,9 @@
 import { cva, type VariantProps } from 'class-variance-authority';
-import type { ButtonHTMLAttributes } from 'react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { cn } from '../../lib/utils';
 
-const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:pointer-events-none disabled:opacity-45',
+export const buttonVariants = cva(
+  'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:pointer-events-none disabled:opacity-45 [&>svg]:shrink-0',
   {
     variants: {
       variant: {
@@ -20,10 +20,20 @@ const buttonVariants = cva(
         md: 'h-9 px-3.5 text-xs',
         lg: 'h-10 px-4 text-sm',
       },
+      iconOnMobile: {
+        true: '',
+        false: '',
+      },
     },
+    compoundVariants: [
+      { size: 'sm', iconOnMobile: true, class: 'w-7 px-0 md:w-auto md:px-2.5' },
+      { size: 'md', iconOnMobile: true, class: 'w-9 px-0 md:w-auto md:px-3.5' },
+      { size: 'lg', iconOnMobile: true, class: 'w-10 px-0 md:w-auto md:px-4' },
+    ],
     defaultVariants: {
       variant: 'default',
       size: 'md',
+      iconOnMobile: false,
     },
   },
 );
@@ -32,6 +42,15 @@ export interface ButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {}
 
-export function Button({ className, variant, size, ...props }: ButtonProps) {
-  return <button className={cn(buttonVariants({ variant, size }), className)} {...props} />;
+export function Button({ className, variant, size, iconOnMobile, ...props }: ButtonProps) {
+  return (
+    <button
+      className={cn(buttonVariants({ variant, size, iconOnMobile }), className)}
+      {...props}
+    />
+  );
+}
+
+export function ButtonLabel({ children }: { children: ReactNode }) {
+  return <span className="hidden md:inline">{children}</span>;
 }

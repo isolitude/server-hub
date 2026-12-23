@@ -103,7 +103,14 @@ export function SilenceModal({ nodes, onClose }: SilenceModalProps) {
                     {new Date(w.end_at * 1000).toLocaleString()}
                   </div>
                 </div>
-                <Button variant="ghost" size="sm" onClick={() => void handleDelete(w.id)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnMobile
+                  title="删除静默窗口"
+                  aria-label="删除静默窗口"
+                  onClick={() => void handleDelete(w.id)}
+                >
                   <Trash2 className="h-3.5 w-3.5 text-rose-400" />
                 </Button>
               </div>
