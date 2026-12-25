@@ -572,12 +572,12 @@ export function App() {
         />
       )}
 
-      <main className="relative flex-1 min-w-0 h-full overflow-y-auto">
+      <main className="relative flex-1 min-w-0 h-full overflow-hidden">
         {sessions.map((s) => {
           const isActive = activeView.kind === 'terminal' && activeView.sessionId === s.sessionId;
           const displayTitle = s.oscTitle ?? formatFallbackTitle(s.username, s.nodeId);
           return (
-            <div key={s.sessionId} className={isActive ? 'h-full w-full' : 'hidden'}>
+            <div key={s.sessionId} className={isActive ? 'h-full w-full overflow-hidden' : 'hidden'}>
               <TerminalView
                 isActive={isActive}
                 nodeId={s.nodeId}
@@ -603,25 +603,27 @@ export function App() {
         })}
 
         {activeView.kind === 'connect' && (
-          <ConnectPanel
-            initialNodeId={activeView.prefillNodeId ?? urlHints.nodeId ?? ''}
-            prefillNonce={activeView.prefillNonce}
-            initialHints={urlHints}
-            trustedHubOrigin={trustedHubOrigin}
-            hubOriginLocked={hubOriginLocked}
-            wasmApi={apiRef.current}
-            wasmStatus={wasmStatus}
-            wasmVersion={wasmVersion}
-            wasmError={wasmError}
-            connecting={connecting}
-            connectError={connectError}
-            pinnedKeys={pinnedKeys}
-            sessionCount={sessions.length}
-            onToggleSidebar={() => setSidebarOpen((v) => !v)}
-            onConnect={handleConnect}
-            onDeleteHostKey={handleDeleteHostKey}
-            onClearAllHostKeys={handleClearAllHostKeys}
-          />
+          <div className="h-full w-full overflow-y-auto">
+            <ConnectPanel
+              initialNodeId={activeView.prefillNodeId ?? urlHints.nodeId ?? ''}
+              prefillNonce={activeView.prefillNonce}
+              initialHints={urlHints}
+              trustedHubOrigin={trustedHubOrigin}
+              hubOriginLocked={hubOriginLocked}
+              wasmApi={apiRef.current}
+              wasmStatus={wasmStatus}
+              wasmVersion={wasmVersion}
+              wasmError={wasmError}
+              connecting={connecting}
+              connectError={connectError}
+              pinnedKeys={pinnedKeys}
+              sessionCount={sessions.length}
+              onToggleSidebar={() => setSidebarOpen((v) => !v)}
+              onConnect={handleConnect}
+              onDeleteHostKey={handleDeleteHostKey}
+              onClearAllHostKeys={handleClearAllHostKeys}
+            />
+          </div>
         )}
       </main>
 

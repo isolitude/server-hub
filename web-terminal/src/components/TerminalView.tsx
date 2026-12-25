@@ -334,12 +334,13 @@ export function TerminalView({
 
     const syncFitAndResize = () => {
       if (!isActiveRef.current) return;
+      if (container.clientWidth <= 0 || container.clientHeight <= 0) return;
       try {
         fitAddon.fit();
         const cols = term.cols;
         const rows = term.rows;
         if (cols <= 0 || rows <= 0) return;
-        setDims({ cols, rows });
+        setDims((cur) => (cur.cols === cols && cur.rows === rows ? cur : { cols, rows }));
         const prev = lastSentDimsRef.current;
         if (!prev || prev.cols !== cols || prev.rows !== rows) {
           lastSentDimsRef.current = { cols, rows };
@@ -473,8 +474,8 @@ export function TerminalView({
       : hostKey.fingerprint;
 
   return (
-    <div className="flex h-full w-full flex-col bg-[#070b14]">
-      <header className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-2.5 py-1.5 text-xs">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#070b14]">
+      <header className="flex shrink-0 min-w-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-2.5 py-1.5 text-xs">
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
@@ -578,16 +579,21 @@ export function TerminalView({
         </div>
       </header>
 
-      <div className="relative flex-1 min-h-0 w-full" onClick={() => termRef.current?.focus()}>
+      <div
+        className="relative flex-1 min-h-0 min-w-0 w-full overflow-hidden p-1"
+        onClick={() => termRef.current?.focus()}
+      >
         {/*
           touch-pinch-zoom: browser may only pinch here; panning is handled by attachTouchScroll.
           Row text is pointer-events:none so a touch always targets a persistent element. xterm
           re-creates row spans while scrolling, and touch events sent to a removed span never
           bubble back here, which lets the browser treat the finger lift as a tap.
+          Keep padding on the wrapper above rather than containerRef: FitAddon reads border-box
+          width/height of containerRef and only subtracts padding on .xterm itself.
         */}
         <div
           ref={containerRef}
-          className="h-full w-full p-1 touch-pinch-zoom [&_.xterm-rows]:pointer-events-none"
+          className="h-full w-full overflow-hidden touch-pinch-zoom [&_.xterm-rows]:pointer-events-none"
         />
 
         {closedReason && (
