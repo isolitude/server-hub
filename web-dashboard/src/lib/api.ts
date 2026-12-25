@@ -373,10 +373,15 @@ export const api = {
     requestJSON<{ status: string }>('/api/auth/sessions/revoke-all', { method: 'POST' }),
   uiConfig: () => requestJSON<{ terminal_url: string }>('/api/config/ui'),
   listNodes: () => requestJSON<{ nodes: NodeView[] }>('/api/nodes'),
-  getNodeSeries: (id: string, range: HistoryRange = '15m') =>
-    requestJSON<SeriesResponse>(
-      `/api/nodes/${encodeURIComponent(id)}/series?range=${encodeURIComponent(range)}`,
-    ),
+  getNodeSeries: (id: string, range: HistoryRange = '15m', since?: number) => {
+    const params = new URLSearchParams({ range });
+    if (since != null && Number.isFinite(since) && since > 0) {
+      params.set('since', String(Math.floor(since)));
+    }
+    return requestJSON<SeriesResponse>(
+      `/api/nodes/${encodeURIComponent(id)}/series?${params.toString()}`,
+    );
+  },
   getNodeTraffic: (id: string) =>
     requestJSON<NodeTrafficResponse>(`/api/nodes/${encodeURIComponent(id)}/traffic`),
   updateNodeSettings: (id: string, payload: NodeSettingsPayload) =>
@@ -538,9 +543,87 @@ export function formatDuration(sec: number): string {
   return `${Math.floor(sec)}s`;
 }
 
+const RANGE_WINDOW_SEC: Record<HistoryRange, number> = {
+  '15m': 15 * 60,
+  '6h': 6 * 3600,
+  '24h': 24 * 3600,
+  '7d': 7 * 86400,
+  '30d': 30 * 86400,
+};
+
+export function applyNodeUpdate(nodes: NodeView[], nextNode: NodeView): NodeView[] {
+  const idx = nodes.findIndex((n) => n.id === nextNode.id);
+  if (idx === -1) return [...nodes, nextNode];
+  const next = nodes.slice();
+  next[idx] = nextNode;
+  return next;
+}
+
+export function telemetryToSeriesPoint(report: TelemetryReport): SeriesPoint {
+  let rx = 0;
+  let tx = 0;
+  for (const n of report.sys?.networks ?? []) {
+    rx += n.rx_bytes_per_s;
+    tx += n.tx_bytes_per_s;
+  }
+  return {
+    timestamp: report.timestamp,
+    cpu_percent: report.sys?.cpu_percent ?? 0,
+    mem_percent: report.sys?.mem_percent ?? 0,
+    net_rx_per_s: rx,
+    net_tx_per_s: tx,
+  };
+}
+
+export function appendRawSeriesPoint(
+  points: SeriesPoint[],
+  report: TelemetryReport | undefined,
+  maxPoints = 450,
+): SeriesPoint[] {
+  if (!report || !Number.isFinite(report.timestamp) || report.timestamp <= 0) {
+    return points;
+  }
+  if (points.length > 0 && points[points.length - 1].timestamp >= report.timestamp) {
+    return points;
+  }
+  const next = [...points, telemetryToSeriesPoint(report)];
+  return next.length > maxPoints ? next.slice(next.length - maxPoints) : next;
+}
+
+export function mergeRawSeriesPoints(
+  existing: SeriesPoint[],
+  incoming: SeriesPoint[],
+  maxPoints = 450,
+): SeriesPoint[] {
+  if (incoming.length === 0) return existing;
+  const lastTs = existing.length > 0 ? existing[existing.length - 1].timestamp : -Infinity;
+  const fresh = incoming.filter((p) => p.timestamp > lastTs);
+  if (fresh.length === 0) return existing;
+  const next = [...existing, ...fresh];
+  return next.length > maxPoints ? next.slice(next.length - maxPoints) : next;
+}
+
+export function mergeAggregatedSeries(
+  existing: SeriesPoint[],
+  incoming: SeriesPoint[],
+  range: HistoryRange,
+  nowSec = Math.floor(Date.now() / 1000),
+): SeriesPoint[] {
+  const cutoff = nowSec - RANGE_WINDOW_SEC[range];
+  const byTs = new Map<number, SeriesPoint>();
+  for (const p of existing) {
+    if (p.timestamp >= cutoff) byTs.set(p.timestamp, p);
+  }
+  for (const p of incoming) {
+    if (p.timestamp >= cutoff) byTs.set(p.timestamp, p);
+  }
+  return Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
 export function connectDashboardWS(
   onSnapshot: (nodes: NodeView[]) => void,
   onState: (state: 'connected' | 'reconnecting' | 'closed') => void,
+  onNodeUpdate?: (node: NodeView) => void,
 ): () => void {
   let stopped = false;
   let ws: WebSocket | null = null;
@@ -557,9 +640,15 @@ export function connectDashboardWS(
     };
     ws.onmessage = (ev) => {
       try {
-        const msg = JSON.parse(String(ev.data)) as { type?: string; nodes?: NodeView[] };
+        const msg = JSON.parse(String(ev.data)) as {
+          type?: string;
+          nodes?: NodeView[];
+          node?: NodeView;
+        };
         if (msg.type === 'cluster_snapshot' && Array.isArray(msg.nodes)) {
           onSnapshot(msg.nodes);
+        } else if (msg.type === 'node_update' && msg.node && typeof msg.node.id === 'string') {
+          onNodeUpdate?.(msg.node);
         }
       } catch {
         // Ignore malformed frame.

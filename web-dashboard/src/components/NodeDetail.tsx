@@ -17,12 +17,15 @@ import {
 } from 'lucide-react';
 import {
   api,
+  appendRawSeriesPoint,
   buildTrustedTerminalURL,
   formatBillingMode,
   formatBytes,
   formatDuration,
   formatRate,
   isPanelVisible,
+  mergeAggregatedSeries,
+  mergeRawSeriesPoints,
   type HistoryRange,
   type NodeTrafficResponse,
   type NodeView,
@@ -36,6 +39,7 @@ interface NodeDetailProps {
   node: NodeView;
   terminalBaseURL: string;
   dark: boolean;
+  wsConnected: boolean;
   onBack: () => void;
   onOpenSettings: () => void;
   onRefresh: () => void;
@@ -77,6 +81,7 @@ export function NodeDetail({
   node,
   terminalBaseURL,
   dark,
+  wsConnected,
   onBack,
   onOpenSettings,
   onRefresh,
@@ -86,6 +91,12 @@ export function NodeDetail({
   const [series, setSeries] = useState<SeriesPoint[]>([]);
   const [trafficDetail, setTrafficDetail] = useState<NodeTrafficResponse | null>(null);
   const [revoking, setRevoking] = useState(false);
+
+  const latestReportRef = useRef(node.latest);
+  latestReportRef.current = node.latest;
+  const lastSeriesTsRef = useRef<number>(0);
+  const hydratedRawRef = useRef<boolean>(false);
+  const prevWsConnectedRef = useRef<boolean>(wsConnected);
 
   const [openingTerminal, setOpeningTerminal] = useState(false);
   const [sshMsg, setSSHMsg] = useState<string>();
@@ -147,26 +158,101 @@ export function NodeDetail({
     node.traffic_offset_cycle,
   ]);
 
+  const showSeriesCharts = showCPUMem || showNetwork;
+
   useEffect(() => {
+    if (!showSeriesCharts) return;
     let active = true;
-    const load = () => {
+    lastSeriesTsRef.current = 0;
+    hydratedRawRef.current = false;
+
+    const loadInitial = () => {
       api
         .getNodeSeries(node.id, range)
         .then((res) => {
           if (!active) return;
           setGranularity(res.granularity);
-          setSeries(res.points ?? []);
+          const pts = res.points ?? [];
+          if (range === '15m') {
+            const next = appendRawSeriesPoint(pts, latestReportRef.current);
+            hydratedRawRef.current = true;
+            lastSeriesTsRef.current = next.length > 0 ? next[next.length - 1].timestamp : 0;
+            setSeries(next);
+          } else {
+            lastSeriesTsRef.current = pts.length > 0 ? pts[pts.length - 1].timestamp : 0;
+            setSeries(pts);
+          }
         })
         .catch(() => {});
     };
-    load();
-    const interval = range === '15m' ? 4000 : 15000;
-    const t = window.setInterval(load, interval);
+
+    loadInitial();
+    if (range === '15m') {
+      return () => {
+        active = false;
+      };
+    }
+
+    const t = window.setInterval(() => {
+      const since = lastSeriesTsRef.current > 0 ? lastSeriesTsRef.current : undefined;
+      api
+        .getNodeSeries(node.id, range, since)
+        .then((res) => {
+          if (!active) return;
+          setGranularity(res.granularity);
+          const incoming = res.points ?? [];
+          setSeries((prev) => {
+            const next = since
+              ? mergeAggregatedSeries(prev, incoming, range)
+              : incoming;
+            lastSeriesTsRef.current = next.length > 0 ? next[next.length - 1].timestamp : 0;
+            return next;
+          });
+        })
+        .catch(() => {});
+    }, 15000);
     return () => {
       active = false;
       window.clearInterval(t);
     };
-  }, [node.id, range]);
+  }, [node.id, range, showSeriesCharts]);
+
+  useEffect(() => {
+    if (!showSeriesCharts || range !== '15m' || !hydratedRawRef.current || !node.latest) {
+      return;
+    }
+    setSeries((prev) => {
+      const next = appendRawSeriesPoint(prev, node.latest);
+      if (next !== prev && next.length > 0) {
+        lastSeriesTsRef.current = next[next.length - 1].timestamp;
+      }
+      return next;
+    });
+  }, [node.id, node.latest, range, showSeriesCharts]);
+
+  useEffect(() => {
+    const wasConnected = prevWsConnectedRef.current;
+    prevWsConnectedRef.current = wsConnected;
+    if (!wasConnected && wsConnected && showSeriesCharts && range === '15m' && hydratedRawRef.current) {
+      let active = true;
+      const since = lastSeriesTsRef.current > 0 ? lastSeriesTsRef.current : undefined;
+      api
+        .getNodeSeries(node.id, '15m', since)
+        .then((res) => {
+          if (!active) return;
+          const incoming = res.points ?? [];
+          setSeries((prev) => {
+            const next = since ? mergeRawSeriesPoints(prev, incoming) : incoming;
+            lastSeriesTsRef.current = next.length > 0 ? next[next.length - 1].timestamp : 0;
+            return next;
+          });
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
+  }, [wsConnected, node.id, range, showSeriesCharts]);
 
   const times = series.map((p) => {
     const d = new Date(p.timestamp * 1000);

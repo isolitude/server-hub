@@ -216,18 +216,16 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	nodeID := chi.URLParam(r, "id")
-	views, err := s.registry.BuildClusterSnapshot(r.Context())
+	v, err := s.registry.BuildNodeView(r.Context(), nodeID)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
-	for _, v := range views {
-		if v.ID == nodeID {
-			writeJSON(w, http.StatusOK, v)
-			return
-		}
-	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (s *Server) handleGetNodeSeries(w http.ResponseWriter, r *http.Request) {
@@ -237,13 +235,23 @@ func (s *Server) handleGetNodeSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var sinceParam int64
+	if rawSince := strings.TrimSpace(r.URL.Query().Get("since")); rawSince != "" {
+		parsed, err := strconv.ParseInt(rawSince, 10, 64)
+		if err != nil || parsed < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid since timestamp"})
+			return
+		}
+		sinceParam = parsed
+	}
+
 	rng := strings.TrimSpace(r.URL.Query().Get("range"))
 	if rng == "" || rng == "15m" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"node_id":     nodeID,
 			"range":       "15m",
 			"granularity": "raw",
-			"points":      s.registry.GetNodeSeries(nodeID),
+			"points":      s.registry.GetNodeSeriesSince(nodeID, sinceParam),
 		})
 		return
 	}
@@ -268,7 +276,12 @@ func (s *Server) handleGetNodeSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pts, err := s.store.QueryMetricHistory(r.Context(), nodeID, table, since.Unix())
+	querySince := since.Unix()
+	if sinceParam > querySince {
+		querySince = sinceParam
+	}
+
+	pts, err := s.store.QueryMetricHistory(r.Context(), nodeID, table, querySince)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
@@ -305,7 +318,7 @@ func (s *Server) handleUpdateNodeSettings(w http.ResponseWriter, r *http.Request
 		s.relay.RevokeByNode(nodeID)
 	}
 	s.traffic.InvalidateNodeCache(nodeID)
-	s.registry.BroadcastClusterSnapshot()
+	s.registry.BroadcastNodeUpdate(nodeID)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -359,7 +372,7 @@ func (s *Server) handleUpdateNodeSSHConfig(w http.ResponseWriter, r *http.Reques
 	if req.SSHMode == proto.SSHModeDisabled {
 		s.relay.RevokeByNode(nodeID)
 	}
-	s.registry.BroadcastClusterSnapshot()
+	s.registry.BroadcastNodeUpdate(nodeID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 

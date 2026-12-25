@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Activity, LogOut, ShieldOff, ScrollText, Sun, Moon, BellOff, KeyRound, Lock } from 'lucide-react';
-import { api, buildTerminalFlowURL, connectDashboardWS, type NodeView } from './lib/api';
+import {
+  api,
+  applyNodeUpdate,
+  buildTerminalFlowURL,
+  connectDashboardWS,
+  type NodeView,
+} from './lib/api';
 import { BootstrapView } from './components/BootstrapView';
 import { LoginView } from './components/LoginView';
 import { ClusterOverview } from './components/ClusterOverview';
@@ -125,6 +131,7 @@ export function App() {
     return connectDashboardWS(
       (nextNodes) => setNodes(nextNodes),
       (state) => setWsState(state),
+      (nextNode) => setNodes((prev) => applyNodeUpdate(prev, nextNode)),
     );
   }, [authenticated]);
 
@@ -343,6 +350,7 @@ export function App() {
             node={selectedNode}
             terminalBaseURL={terminalURL}
             dark={dark}
+            wsConnected={wsState === 'connected'}
             onBack={() => setSelectedNodeId(null)}
             onOpenSettings={() => setSettingsNodeId(selectedNode.id)}
             onRefresh={refreshNodes}

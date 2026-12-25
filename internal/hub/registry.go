@@ -207,15 +207,59 @@ func (r *Registry) BuildClusterSnapshot(ctx context.Context) ([]NodeView, error)
 	return views, nil
 }
 
+func (r *Registry) BuildNodeView(ctx context.Context, nodeID string) (*NodeView, error) {
+	rec, err := r.store.GetNode(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	now := r.nowFn()
+
+	r.mu.RLock()
+	traffic := r.traffic
+	_, connected := r.agents[rec.ID]
+	var latest *proto.TelemetryReport
+	if ns := r.nodes[rec.ID]; ns != nil {
+		latest = ns.latest
+	}
+	r.mu.RUnlock()
+
+	view := NodeView{
+		NodeRecord: *rec,
+		Status:     computeNodeStatus(*rec, connected, latest, now, r.offlineAfter),
+		Latest:     latest,
+	}
+	if traffic != nil {
+		sum := traffic.GetNodeSummaryAt(ctx, view.NodeRecord, now)
+		view.Traffic = &sum
+	}
+	return &view, nil
+}
+
 func (r *Registry) GetNodeSeries(nodeID string) []SeriesPoint {
+	return r.GetNodeSeriesSince(nodeID, 0)
+}
+
+func (r *Registry) GetNodeSeriesSince(nodeID string, sinceTS int64) []SeriesPoint {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	ns := r.nodes[nodeID]
 	if ns == nil || len(ns.series) == 0 {
 		return []SeriesPoint{}
 	}
-	out := make([]SeriesPoint, len(ns.series))
-	copy(out, ns.series)
+	if sinceTS <= 0 {
+		out := make([]SeriesPoint, len(ns.series))
+		copy(out, ns.series)
+		return out
+	}
+	start := 0
+	for start < len(ns.series) && ns.series[start].Timestamp <= sinceTS {
+		start++
+	}
+	if start >= len(ns.series) {
+		return []SeriesPoint{}
+	}
+	out := make([]SeriesPoint, len(ns.series)-start)
+	copy(out, ns.series[start:])
 	return out
 }
 
@@ -241,7 +285,7 @@ func (r *Registry) DisconnectAgent(nodeID string, reason string) {
 		ag.cancel()
 		_ = ag.conn.Close(websocket.StatusPolicyViolation, reason)
 	}
-	r.BroadcastClusterSnapshot()
+	r.BroadcastNodeUpdate(nodeID)
 }
 
 func (r *Registry) KickDashboardSession(sessionID string) {
@@ -274,7 +318,29 @@ func (r *Registry) KickAllDashboardSessions() {
 	}
 }
 
+func (r *Registry) hasSubscribers() bool {
+	r.mu.RLock()
+	n := len(r.subs)
+	r.mu.RUnlock()
+	return n > 0
+}
+
+func (r *Registry) broadcastRaw(msg []byte) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for sub := range r.subs {
+		select {
+		case sub.sendCh <- msg:
+		default:
+			// Drop slow consumer frame to avoid unbounded memory growth.
+		}
+	}
+}
+
 func (r *Registry) BroadcastClusterSnapshot() {
+	if !r.hasSubscribers() {
+		return
+	}
 	views, err := r.BuildClusterSnapshot(context.Background())
 	if err != nil {
 		return
@@ -286,16 +352,25 @@ func (r *Registry) BroadcastClusterSnapshot() {
 	if err != nil {
 		return
 	}
+	r.broadcastRaw(msg)
+}
 
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for sub := range r.subs {
-		select {
-		case sub.sendCh <- msg:
-		default:
-			// Drop slow consumer frame to avoid unbounded memory growth.
-		}
+func (r *Registry) BroadcastNodeUpdate(nodeID string) {
+	if !r.hasSubscribers() {
+		return
 	}
+	view, err := r.BuildNodeView(context.Background(), nodeID)
+	if err != nil {
+		return
+	}
+	msg, err := json.Marshal(map[string]any{
+		"type": "node_update",
+		"node": view,
+	})
+	if err != nil {
+		return
+	}
+	r.broadcastRaw(msg)
 }
 
 func (r *Registry) HandleAgentWS(w http.ResponseWriter, req *http.Request) {
@@ -378,7 +453,7 @@ func (r *Registry) HandleAgentWS(w http.ResponseWriter, req *http.Request) {
 
 	now := r.nowFn().Unix()
 	_ = r.store.UpdateNodeSeen(ctx, node.ID, "", proof.OS, proof.Arch, proof.AgentVersion, now)
-	r.BroadcastClusterSnapshot()
+	r.BroadcastNodeUpdate(node.ID)
 
 	defer func() {
 		r.mu.Lock()
@@ -386,7 +461,7 @@ func (r *Registry) HandleAgentWS(w http.ResponseWriter, req *http.Request) {
 			delete(r.agents, node.ID)
 		}
 		r.mu.Unlock()
-		r.BroadcastClusterSnapshot()
+		r.BroadcastNodeUpdate(node.ID)
 	}()
 
 	// Step 4: Consume periodic read-only telemetry frames.
@@ -413,7 +488,7 @@ func (r *Registry) HandleAgentWS(w http.ResponseWriter, req *http.Request) {
 			hostname = report.Sys.Hostname
 		}
 		_ = r.store.UpdateNodeSeen(ctx, node.ID, hostname, "", "", "", report.Timestamp)
-		r.BroadcastClusterSnapshot()
+		r.BroadcastNodeUpdate(node.ID)
 	}
 }
 
@@ -496,7 +571,10 @@ func (r *Registry) HandleDashboardWS(auth *AuthService) http.HandlerFunc {
 			return
 		}
 
-		conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{
+			InsecureSkipVerify: true,
+			CompressionMode:    websocket.CompressionContextTakeover,
+		})
 		if err != nil {
 			return
 		}
@@ -508,7 +586,7 @@ func (r *Registry) HandleDashboardWS(auth *AuthService) http.HandlerFunc {
 		sub := &dashSub{
 			sessionID: sess.ID,
 			conn:      conn,
-			sendCh:    make(chan []byte, 16),
+			sendCh:    make(chan []byte, 64),
 		}
 		r.mu.Lock()
 		r.subs[sub] = struct{}{}

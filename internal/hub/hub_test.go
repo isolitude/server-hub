@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -713,5 +714,202 @@ func TestUpdateNodeSSHConfigUsernamePersistenceAndValidation(t *testing.T) {
 	_ = json.NewDecoder(listResp.Body).Decode(&listBody)
 	if len(listBody.Nodes) != 1 || listBody.Nodes[0].SSHUsername != "iso_user.1" {
 		t.Fatalf("expected ssh_username in list response, got %+v", listBody.Nodes)
+	}
+}
+
+func TestDashboardWSIncrementalNodeUpdateCompressionAndSeriesSince(t *testing.T) {
+	srv, err := NewServer(ServerConfig{
+		DataDir:            t.TempDir(),
+		TerminalURL:        testTermOrigin,
+		DevInsecureCookies: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	adminClient, _, _ := bootstrapAndLogin(t, srv, ts.URL)
+
+	registerNode := func(name string) (string, ed25519.PrivateKey) {
+		tokResp := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/nodes/registration-tokens", map[string]string{
+			"name":       name,
+			"group_name": "default",
+		})
+		defer tokResp.Body.Close()
+		var tokBody struct {
+			Token string `json:"token"`
+		}
+		_ = json.NewDecoder(tokResp.Body).Decode(&tokBody)
+		priv, pub := genAgentKey(t)
+		regResp := doJSON(t, &http.Client{}, http.MethodPost, ts.URL+"/api/agent/register", proto.RegisterRequest{
+			Token:        tokBody.Token,
+			PublicKey:    pub,
+			Hostname:     name,
+			OS:           "linux",
+			Arch:         "amd64",
+			AgentVersion: "v0.2.5",
+		})
+		defer regResp.Body.Close()
+		var rr proto.RegisterResponse
+		_ = json.NewDecoder(regResp.Body).Decode(&rr)
+		return rr.NodeID, priv
+	}
+
+	node1ID, node1Priv := registerNode("node-alpha")
+	node2ID, _ := registerNode("node-beta")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Connect Dashboard WS requesting permessage-deflate compression.
+	dashWSURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/dashboard/ws"
+	dashWS, dashResp, err := websocket.Dial(ctx, dashWSURL, &websocket.DialOptions{
+		HTTPClient:      adminClient,
+		HTTPHeader:      http.Header{"Origin": []string{ts.URL}},
+		CompressionMode: websocket.CompressionContextTakeover,
+	})
+	if err != nil {
+		t.Fatalf("dashboard WS dial failed: %v", err)
+	}
+	defer dashWS.CloseNow()
+
+	if ext := dashResp.Header.Get("Sec-WebSocket-Extensions"); !strings.Contains(ext, "permessage-deflate") {
+		t.Fatalf("expected permessage-deflate negotiation, got Sec-WebSocket-Extensions=%q", ext)
+	}
+
+	// First frame must be full cluster_snapshot with both nodes.
+	_, initRaw, err := dashWS.Read(ctx)
+	if err != nil {
+		t.Fatalf("read initial dashboard snapshot: %v", err)
+	}
+	var initMsg struct {
+		Type  string     `json:"type"`
+		Nodes []NodeView `json:"nodes"`
+	}
+	if err := json.Unmarshal(initRaw, &initMsg); err != nil {
+		t.Fatalf("unmarshal initial snapshot: %v", err)
+	}
+	if initMsg.Type != "cluster_snapshot" || len(initMsg.Nodes) != 2 {
+		t.Fatalf("expected cluster_snapshot with 2 nodes, got type=%q len=%d", initMsg.Type, len(initMsg.Nodes))
+	}
+
+	// Connect Agent 1 WS and authenticate.
+	agentWSURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/agent/ws"
+	agentWS, _, err := websocket.Dial(ctx, agentWSURL, nil)
+	if err != nil {
+		t.Fatalf("agent ws dial failed: %v", err)
+	}
+	defer agentWS.CloseNow()
+	_, chRaw, err := agentWS.Read(ctx)
+	if err != nil {
+		t.Fatalf("read agent challenge: %v", err)
+	}
+	var ch proto.AgentAuthChallenge
+	_ = json.Unmarshal(chRaw, &ch)
+	authPayload, _ := proto.CanonicalAgentAuthPayload(node1ID, ch.Nonce)
+	proofRaw, _ := json.Marshal(proto.AgentAuthProof{
+		ProtocolVersion: proto.ProtocolVersion,
+		NodeID:          node1ID,
+		Signature:       base64.StdEncoding.EncodeToString(ed25519.Sign(node1Priv, authPayload)),
+		AgentVersion:    "v0.2.5",
+		OS:              "linux",
+		Arch:            "amd64",
+	})
+	if err := agentWS.Write(ctx, websocket.MessageText, proofRaw); err != nil {
+		t.Fatalf("write agent proof: %v", err)
+	}
+
+	// Drain agent-connect node_update frame.
+	_, connFrame, err := dashWS.Read(ctx)
+	if err != nil {
+		t.Fatalf("read connect node_update: %v", err)
+	}
+	var connMsg struct {
+		Type string    `json:"type"`
+		Node *NodeView `json:"node"`
+	}
+	if err := json.Unmarshal(connFrame, &connMsg); err != nil {
+		t.Fatalf("unmarshal connect node_update: %v", err)
+	}
+	if connMsg.Type != "node_update" || connMsg.Node == nil || connMsg.Node.ID != node1ID {
+		t.Fatalf("expected node_update for %s on connect, got %s", node1ID, string(connFrame))
+	}
+
+	// Send two telemetry samples from Node 1.
+	t1 := time.Now().Unix() - 4
+	t2 := t1 + 2
+	for _, sample := range []struct {
+		ts  int64
+		cpu float64
+	}{{t1, 12.5}, {t2, 34.5}} {
+		telRaw, _ := json.Marshal(proto.TelemetryReport{
+			ProtocolVersion: proto.ProtocolVersion,
+			NodeID:          node1ID,
+			Timestamp:       sample.ts,
+			Sys: &proto.SysMetrics{
+				CPUPercent: sample.cpu,
+				MemPercent: 50.0,
+				Networks: []proto.NetMetric{
+					{Interface: "eth0", RxBytesPerS: 100, TxBytesPerS: 200},
+				},
+			},
+			Plugins: map[string]proto.PluginState{"sys": {Status: proto.StatusOnline}},
+		})
+		if err := agentWS.Write(ctx, websocket.MessageText, telRaw); err != nil {
+			t.Fatalf("write telemetry: %v", err)
+		}
+		_, frame, err := dashWS.Read(ctx)
+		if err != nil {
+			t.Fatalf("read telemetry node_update: %v", err)
+		}
+		var upd struct {
+			Type string    `json:"type"`
+			Node *NodeView `json:"node"`
+		}
+		if err := json.Unmarshal(frame, &upd); err != nil {
+			t.Fatalf("unmarshal telemetry node_update: %v", err)
+		}
+		if upd.Type != "node_update" || upd.Node == nil || upd.Node.ID != node1ID {
+			t.Fatalf("expected incremental node_update for %s, got %s", node1ID, string(frame))
+		}
+		if strings.Contains(string(frame), node2ID) {
+			t.Fatalf("incremental node_update must not include unrelated node %s", node2ID)
+		}
+		if upd.Node.Latest == nil || upd.Node.Latest.Sys == nil || upd.Node.Latest.Sys.CPUPercent != sample.cpu {
+			t.Fatalf("unexpected telemetry payload in node_update: %+v", upd.Node.Latest)
+		}
+	}
+
+	// Verify /api/nodes/{id}/series?range=15m&since=<t1> returns only the newer point t2.
+	fullResp := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/nodes/"+node1ID+"/series?range=15m", nil)
+	defer fullResp.Body.Close()
+	var fullBody struct {
+		Points []SeriesPoint `json:"points"`
+	}
+	_ = json.NewDecoder(fullResp.Body).Decode(&fullBody)
+	if len(fullBody.Points) != 2 {
+		t.Fatalf("expected 2 points in full 15m series, got %d", len(fullBody.Points))
+	}
+
+	incResp := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/nodes/"+node1ID+"/series?range=15m&since="+strconv.FormatInt(t1, 10), nil)
+	defer incResp.Body.Close()
+	if incResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for incremental series, got %d", incResp.StatusCode)
+	}
+	var incBody struct {
+		Points []SeriesPoint `json:"points"`
+	}
+	_ = json.NewDecoder(incResp.Body).Decode(&incBody)
+	if len(incBody.Points) != 1 || incBody.Points[0].Timestamp != t2 {
+		t.Fatalf("expected 1 point at ts=%d for since=%d, got %+v", t2, t1, incBody.Points)
+	}
+
+	// Invalid since rejected with 400.
+	badSince := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/nodes/"+node1ID+"/series?range=15m&since=abc", nil)
+	badSince.Body.Close()
+	if badSince.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid since param, got %d", badSince.StatusCode)
 	}
 }
