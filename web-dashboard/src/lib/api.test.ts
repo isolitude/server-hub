@@ -101,6 +101,12 @@ describe('dashboard api helpers', () => {
         [],
       ),
     ).toEqual([]);
+    expect(
+      getOrderedVisiblePanels(
+        { nas: false, plugins: false },
+        ['gpu', 'gpu', 'nas', 'network'],
+      ),
+    ).toEqual(['gpu', 'network', 'cpu_mem', 'traffic', 'ssh', 'docker', 'mounts']);
   });
 
   it('applies incremental node_update frames in-place or appends new nodes', () => {

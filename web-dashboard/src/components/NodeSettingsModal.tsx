@@ -446,7 +446,7 @@ export function NodeSettingsModal({ node, onClose, onSaved }: NodeSettingsModalP
 
         {/* Section 4: Detail Panel Visibility & Order */}
         <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200">
               <LayoutGrid className="h-3.5 w-3.5 text-sky-400" />
               详情页面板显示与排序
@@ -469,6 +469,21 @@ export function NodeSettingsModal({ node, onClose, onSaved }: NodeSettingsModalP
               </button>
               <button
                 type="button"
+                onClick={() =>
+                  setSelectedPanels((prev) => {
+                    if (prev.length === 0) {
+                      return NODE_PANEL_OPTIONS.map((o) => o.key);
+                    }
+                    const selected = new Set(prev);
+                    return NODE_PANEL_OPTIONS.map((o) => o.key).filter((k) => selected.has(k));
+                  })
+                }
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-300"
+              >
+                默认顺序
+              </button>
+              <button
+                type="button"
                 onClick={() => setSelectedPanels([])}
                 className="text-[11px] font-medium text-slate-500 hover:text-slate-300"
               >
@@ -476,6 +491,9 @@ export function NodeSettingsModal({ node, onClose, onSaved }: NodeSettingsModalP
               </button>
             </div>
           </div>
+          <p className="text-[11px] text-slate-500">
+            按勾选先后顺序排列（右侧角标为展示顺序）；可取消重勾，或先点「全不选」再依次勾选调整顺序。
+          </p>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {NODE_PANEL_OPTIONS.map((opt) => {
               const orderIdx = selectedPanels.indexOf(opt.key);

@@ -71,6 +71,28 @@ function getXAxisLabel(option: echarts.EChartsOption, dataIndex: number): string
   return null;
 }
 
+function withTooltipTriggerOn(
+  option: echarts.EChartsOption,
+  pinned: boolean,
+): echarts.EChartsOption {
+  const triggerOn: echarts.TooltipComponentOption['triggerOn'] = pinned
+    ? 'none'
+    : 'mousemove|click|mousewheel';
+  const tip = option.tooltip;
+  if (!tip) {
+    return { ...option, tooltip: { triggerOn } };
+  }
+  if (Array.isArray(tip)) {
+    return { ...option, tooltip: tip.map((t) => ({ ...t, triggerOn })) };
+  }
+  return { ...option, tooltip: { ...tip, triggerOn } };
+}
+
+function clearAxisPointerAndTip(chart: echarts.ECharts) {
+  chart.dispatchAction({ type: 'updateAxisPointer', currTrigger: 'leave' });
+  chart.dispatchAction({ type: 'hideTip' });
+}
+
 function LineChart({
   title,
   option,
@@ -123,8 +145,9 @@ function LineChart({
         if (pinnedKeyRef.current === key) {
           pinnedKeyRef.current = null;
           setPinnedLabel(null);
+          chart.setOption({ tooltip: { triggerOn: 'mousemove|click|mousewheel' } });
         }
-        chart.dispatchAction({ type: 'hideTip' });
+        clearAxisPointerAndTip(chart);
         syncingTipRef.current = false;
         return;
       }
@@ -161,9 +184,20 @@ function LineChart({
           if (pinnedKeyRef.current === key) {
             pinnedKeyRef.current = null;
             setPinnedLabel(null);
+            clearSyncTimer();
+            syncingTipRef.current = false;
+            chart.setOption({ tooltip: { triggerOn: 'mousemove|click|mousewheel' } });
+            if (isPointerInsideRef.current) {
+              hoveredKeyRef.current = key;
+              syncTipToKey(key);
+            } else {
+              hoveredKeyRef.current = null;
+              clearAxisPointerAndTip(chart);
+            }
           } else {
             pinnedKeyRef.current = key;
             setPinnedLabel(getXAxisLabel(optionRef.current, idx) ?? String(key));
+            chart.setOption({ tooltip: { triggerOn: 'none' } });
             syncTipToKey(key);
           }
           return;
@@ -172,7 +206,11 @@ function LineChart({
       if (!ev.target && pinnedKeyRef.current !== null) {
         pinnedKeyRef.current = null;
         setPinnedLabel(null);
-        chart.dispatchAction({ type: 'hideTip' });
+        clearSyncTimer();
+        syncingTipRef.current = false;
+        hoveredKeyRef.current = null;
+        chart.setOption({ tooltip: { triggerOn: 'mousemove|click|mousewheel' } });
+        clearAxisPointerAndTip(chart);
       }
     };
 
@@ -185,7 +223,10 @@ function LineChart({
       const prev = lastMousePosRef.current;
       if (!prev || Math.abs(e.clientX - prev.x) >= 1 || Math.abs(e.clientY - prev.y) >= 1) {
         lastMousePosRef.current = { x: e.clientX, y: e.clientY };
-        syncingTipRef.current = false;
+        if (pinnedKeyRef.current === null) {
+          clearSyncTimer();
+          syncingTipRef.current = false;
+        }
       }
     };
 
@@ -195,6 +236,12 @@ function LineChart({
       hoveredKeyRef.current = null;
       if (pinnedKeyRef.current !== null) {
         syncTipToKey(pinnedKeyRef.current);
+      } else {
+        clearSyncTimer();
+        syncingTipRef.current = false;
+        if (!chart.isDisposed()) {
+          clearAxisPointerAndTip(chart);
+        }
       }
     };
 
@@ -204,6 +251,7 @@ function LineChart({
     el.addEventListener('pointerenter', onPointerEnter);
     el.addEventListener('pointermove', onPointerMove);
     el.addEventListener('pointerleave', handleLeave);
+    el.addEventListener('pointercancel', handleLeave);
 
     return () => {
       clearSyncTimer();
@@ -213,6 +261,7 @@ function LineChart({
       el.removeEventListener('pointerenter', onPointerEnter);
       el.removeEventListener('pointermove', onPointerMove);
       el.removeEventListener('pointerleave', handleLeave);
+      el.removeEventListener('pointercancel', handleLeave);
       obs.disconnect();
       chart.dispose();
       chartRef.current = null;
@@ -229,16 +278,17 @@ function LineChart({
       hoveredKeyRef.current = null;
       pinnedKeyRef.current = null;
       setPinnedLabel(null);
-      chart.setOption(option, { notMerge: true });
+      chart.setOption(withTooltipTriggerOn(option, false), { notMerge: true });
       return;
     }
 
+    const isPinned = pinnedKeyRef.current !== null;
     const targetKey =
       pinnedKeyRef.current ?? (isPointerInsideRef.current ? hoveredKeyRef.current : null);
     if (targetKey !== null) {
       syncingTipRef.current = true;
     }
-    chart.setOption(option);
+    chart.setOption(withTooltipTriggerOn(option, isPinned));
     if (targetKey !== null) {
       syncTipToKey(targetKey);
     }
@@ -249,7 +299,12 @@ function LineChart({
     setPinnedLabel(null);
     clearSyncTimer();
     syncingTipRef.current = false;
-    chartRef.current?.dispatchAction({ type: 'hideTip' });
+    hoveredKeyRef.current = null;
+    const chart = chartRef.current;
+    if (chart && !chart.isDisposed()) {
+      chart.setOption({ tooltip: { triggerOn: 'mousemove|click|mousewheel' } });
+      clearAxisPointerAndTip(chart);
+    }
   };
 
   const header = (
@@ -631,6 +686,8 @@ export function NodeDetail({
   onRefresh,
 }: NodeDetailProps) {
   const [range, setRange] = useState<HistoryRange>('15m');
+  const [loadedRange, setLoadedRange] = useState<HistoryRange>('15m');
+  const [loadedNodeId, setLoadedNodeId] = useState<string>(node.id);
   const [granularity, setGranularity] = useState<'raw' | '1m' | '5m'>('raw');
   const [series, setSeries] = useState<SeriesPoint[]>([]);
   const [trafficDetail, setTrafficDetail] = useState<NodeTrafficResponse | null>(null);
@@ -705,6 +762,8 @@ export function NodeDetail({
         .getNodeSeries(node.id, range)
         .then((res) => {
           if (!active) return;
+          setLoadedNodeId(node.id);
+          setLoadedRange(range);
           setGranularity(res.granularity);
           const pts = res.points ?? [];
           if (range === '15m') {
@@ -717,7 +776,13 @@ export function NodeDetail({
             setSeries(pts);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!active) return;
+          setLoadedNodeId(node.id);
+          setLoadedRange(range);
+          setGranularity(range === '15m' ? 'raw' : range === '30d' ? '5m' : '1m');
+          setSeries([]);
+        });
     };
 
     loadInitial();
@@ -788,12 +853,17 @@ export function NodeDetail({
     }
   }, [wsConnected, node.id, range, showSeriesCharts]);
 
-  const pointKeys = useMemo(() => series.map((p) => p.timestamp), [series]);
+  const activeSeries = useMemo(
+    () => (loadedNodeId === node.id ? series : []),
+    [loadedNodeId, node.id, series],
+  );
+  const displayRange = loadedNodeId === node.id ? loadedRange : range;
+  const pointKeys = useMemo(() => activeSeries.map((p) => p.timestamp), [activeSeries]);
   const times = useMemo(
     () =>
-      series.map((p) => {
+      activeSeries.map((p) => {
         const d = new Date(p.timestamp * 1000);
-        return range === '7d' || range === '30d'
+        return displayRange === '7d' || displayRange === '30d'
           ? d.toLocaleString([], {
               month: '2-digit',
               day: '2-digit',
@@ -802,7 +872,7 @@ export function NodeDetail({
             })
           : d.toLocaleTimeString([], { hour12: false });
       }),
-    [series, range],
+    [activeSeries, displayRange],
   );
   const textColor = dark ? '#94a3b8' : '#475569';
   const gridLine = dark ? '#1e293b' : '#e2e8f0';
@@ -819,7 +889,7 @@ export function NodeDetail({
   );
 
   const isAgg = granularity !== 'raw';
-  const seriesResetKey = `${node.id}:${range}:${granularity}`;
+  const seriesResetKey = `${node.id}:${displayRange}:${granularity}`;
 
   const cpuMemOption = useMemo<echarts.EChartsOption>(
     () => ({
@@ -847,7 +917,7 @@ export function NodeDetail({
               smooth: true,
               connectNulls: false,
               showSymbol: false,
-              data: series.map((p) => Number((p.cpu_avg ?? 0).toFixed(1))),
+              data: activeSeries.map((p) => Number((p.cpu_avg ?? 0).toFixed(1))),
             },
             {
               id: 'cpu-max',
@@ -857,7 +927,7 @@ export function NodeDetail({
               connectNulls: false,
               showSymbol: false,
               lineStyle: { type: 'dashed', opacity: 0.7 },
-              data: series.map((p) => Number((p.cpu_max ?? 0).toFixed(1))),
+              data: activeSeries.map((p) => Number((p.cpu_max ?? 0).toFixed(1))),
             },
             {
               id: 'cpu-min',
@@ -867,7 +937,7 @@ export function NodeDetail({
               connectNulls: false,
               showSymbol: false,
               lineStyle: { type: 'dotted', opacity: 0.6 },
-              data: series.map((p) => Number((p.cpu_min ?? 0).toFixed(1))),
+              data: activeSeries.map((p) => Number((p.cpu_min ?? 0).toFixed(1))),
             },
             {
               id: 'mem-avg',
@@ -876,7 +946,7 @@ export function NodeDetail({
               smooth: true,
               connectNulls: false,
               showSymbol: false,
-              data: series.map((p) => Number((p.mem_avg ?? 0).toFixed(1))),
+              data: activeSeries.map((p) => Number((p.mem_avg ?? 0).toFixed(1))),
             },
           ]
         : [
@@ -887,7 +957,7 @@ export function NodeDetail({
               smooth: true,
               connectNulls: false,
               showSymbol: false,
-              data: series.map((p) => Number((p.cpu_percent ?? 0).toFixed(1))),
+              data: activeSeries.map((p) => Number((p.cpu_percent ?? 0).toFixed(1))),
             },
             {
               id: 'mem-raw',
@@ -896,11 +966,11 @@ export function NodeDetail({
               smooth: true,
               connectNulls: false,
               showSymbol: false,
-              data: series.map((p) => Number((p.mem_percent ?? 0).toFixed(1))),
+              data: activeSeries.map((p) => Number((p.mem_percent ?? 0).toFixed(1))),
             },
           ],
     }),
-    [series, times, isAgg, textColor, gridLine, tooltipBase],
+    [activeSeries, times, isAgg, textColor, gridLine, tooltipBase],
   );
 
   const netOption = useMemo<echarts.EChartsOption>(
@@ -926,7 +996,9 @@ export function NodeDetail({
           smooth: true,
           connectNulls: false,
           showSymbol: false,
-          data: series.map((p) => Math.round(isAgg ? (p.net_rx_avg ?? 0) : (p.net_rx_per_s ?? 0))),
+          data: activeSeries.map((p) =>
+            Math.round(isAgg ? (p.net_rx_avg ?? 0) : (p.net_rx_per_s ?? 0)),
+          ),
         },
         {
           id: 'net-tx',
@@ -935,11 +1007,13 @@ export function NodeDetail({
           smooth: true,
           connectNulls: false,
           showSymbol: false,
-          data: series.map((p) => Math.round(isAgg ? (p.net_tx_avg ?? 0) : (p.net_tx_per_s ?? 0))),
+          data: activeSeries.map((p) =>
+            Math.round(isAgg ? (p.net_tx_avg ?? 0) : (p.net_tx_per_s ?? 0)),
+          ),
         },
       ],
     }),
-    [series, times, isAgg, textColor, gridLine, tooltipBase],
+    [activeSeries, times, isAgg, textColor, gridLine, tooltipBase],
   );
 
   const latestGPUKey = (node.latest?.gpus ?? []).map((g) => `${g.uuid}=${g.name}`).join('|');
@@ -956,7 +1030,7 @@ export function NodeDetail({
         }
       }
     }
-    for (const pt of series) {
+    for (const pt of activeSeries) {
       for (const g of pt.gpus ?? []) {
         if (!byUUID.has(g.uuid)) {
           byUUID.set(g.uuid, { uuid: g.uuid, name: g.name || g.uuid.slice(0, 12) });
@@ -964,7 +1038,7 @@ export function NodeDetail({
       }
     }
     return Array.from(byUUID.values());
-  }, [latestGPUKey, series]);
+  }, [latestGPUKey, activeSeries]);
 
   const canOpenTerminal =
     node.ssh_mode !== 'disabled' && Boolean(buildTrustedTerminalURL(terminalBaseURL, node.id));
@@ -1097,7 +1171,7 @@ export function NodeDetail({
       case 'cpu_mem':
         return (
           <LineChart
-            title={`CPU & 内存利用率 (${range} · ${granularity})`}
+            title={`CPU & 内存利用率 (${displayRange} · ${granularity})`}
             option={cpuMemOption}
             resetKey={seriesResetKey}
             pointKeys={pointKeys}
@@ -1106,7 +1180,7 @@ export function NodeDetail({
       case 'network':
         return (
           <LineChart
-            title={`网络吞吐速率 (RX / TX · ${range})`}
+            title={`网络吞吐速率 (RX / TX · ${displayRange})`}
             option={netOption}
             resetKey={seriesResetKey}
             pointKeys={pointKeys}
@@ -1559,10 +1633,10 @@ export function NodeDetail({
                   index={idx}
                   totalGPUs={gpuList.length}
                   latest={latestByUUID.get(gpu.uuid)}
-                  series={series}
+                  series={activeSeries}
                   times={times}
                   pointKeys={pointKeys}
-                  range={range}
+                  range={displayRange}
                   isAgg={isAgg}
                   seriesResetKey={seriesResetKey}
                   textColor={textColor}
@@ -1651,27 +1725,33 @@ export function NodeDetail({
     }
   };
 
+  const activePanels: Array<{ key: NodePanelKey; content: ReactNode }> = [];
+  for (const key of orderedPanels) {
+    const content = renderPanel(key);
+    if (content !== null && content !== undefined && content !== false) {
+      activePanels.push({ key, content });
+    }
+  }
+
   const renderedPanels: ReactNode[] = [];
-  for (let i = 0; i < orderedPanels.length; i++) {
-    const cur = orderedPanels[i];
-    const next = orderedPanels[i + 1];
+  for (let i = 0; i < activePanels.length; i++) {
+    const cur = activePanels[i];
+    const next = activePanels[i + 1];
     if (
-      (cur === 'cpu_mem' && next === 'network') ||
-      (cur === 'network' && next === 'cpu_mem')
+      next &&
+      ((cur.key === 'cpu_mem' && next.key === 'network') ||
+        (cur.key === 'network' && next.key === 'cpu_mem'))
     ) {
       renderedPanels.push(
-        <div key={`${cur}+${next}`} className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {renderPanel(cur)}
-          {renderPanel(next)}
+        <div key={`${cur.key}+${next.key}`} className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {cur.content}
+          {next.content}
         </div>,
       );
       i++;
       continue;
     }
-    const content = renderPanel(cur);
-    if (content) {
-      renderedPanels.push(<Fragment key={cur}>{content}</Fragment>);
-    }
+    renderedPanels.push(<Fragment key={cur.key}>{cur.content}</Fragment>);
   }
 
   return (
@@ -1775,7 +1855,7 @@ export function NodeDetail({
         </div>
       </div>
 
-      {!anyPanelVisible && (
+      {!anyPanelVisible ? (
         <Card className="p-8 text-center space-y-3">
           <div className="text-sm font-medium text-slate-600 dark:text-slate-300">
             已隐藏该节点的全部详情面板
@@ -1785,7 +1865,17 @@ export function NodeDetail({
             打开设置
           </Button>
         </Card>
-      )}
+      ) : renderedPanels.length === 0 ? (
+        <Card className="p-8 text-center space-y-3">
+          <div className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            当前已启用的详情面板在该节点暂无采集数据
+          </div>
+          <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+            <Settings className="h-3.5 w-3.5" />
+            调整面板显示
+          </Button>
+        </Card>
+      ) : null}
 
       {renderedPanels}
     </div>
