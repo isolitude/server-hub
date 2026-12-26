@@ -27,8 +27,11 @@ const (
 
 type GPUSeriesPoint struct {
 	UUID        string  `json:"uuid"`
+	Name        string  `json:"name,omitempty"`
 	UtilPercent float64 `json:"util_percent"`
 	TempC       float64 `json:"temp_c"`
+	PowerW      float64 `json:"power_w"`
+	PowerLimitW float64 `json:"power_limit_w,omitempty"`
 	MemUsedMiB  uint64  `json:"mem_used_mib"`
 	MemTotalMiB uint64  `json:"mem_total_mib"`
 }
@@ -508,8 +511,11 @@ func (r *Registry) recordTelemetry(nodeID string, report *proto.TelemetryReport)
 	for _, g := range report.GPUs {
 		point.GPUs = append(point.GPUs, GPUSeriesPoint{
 			UUID:        g.UUID,
+			Name:        g.Name,
 			UtilPercent: g.UtilPercent,
 			TempC:       g.TempC,
+			PowerW:      g.PowerW,
+			PowerLimitW: g.PowerLimitW,
 			MemUsedMiB:  g.MemUsedMiB,
 			MemTotalMiB: g.MemTotalMiB,
 		})

@@ -96,6 +96,10 @@ CREATE TABLE IF NOT EXISTS gpu_metrics_1m (
 	temp_max REAL NOT NULL,
 	temp_avg REAL NOT NULL,
 	temp_last REAL NOT NULL,
+	power_min REAL NOT NULL DEFAULT 0,
+	power_max REAL NOT NULL DEFAULT 0,
+	power_avg REAL NOT NULL DEFAULT 0,
+	power_last REAL NOT NULL DEFAULT 0,
 	mem_used_max INTEGER NOT NULL,
 	mem_total INTEGER NOT NULL,
 	sample_count INTEGER NOT NULL,
@@ -132,6 +136,10 @@ CREATE TABLE IF NOT EXISTS gpu_metrics_5m (
 	temp_max REAL NOT NULL,
 	temp_avg REAL NOT NULL,
 	temp_last REAL NOT NULL,
+	power_min REAL NOT NULL DEFAULT 0,
+	power_max REAL NOT NULL DEFAULT 0,
+	power_avg REAL NOT NULL DEFAULT 0,
+	power_last REAL NOT NULL DEFAULT 0,
 	mem_used_max INTEGER NOT NULL,
 	mem_total INTEGER NOT NULL,
 	sample_count INTEGER NOT NULL,
@@ -148,8 +156,17 @@ CREATE TABLE IF NOT EXISTS silence_windows (
 	created_at INTEGER NOT NULL
 );
 `
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	for _, tbl := range []string{"gpu_metrics_1m", "gpu_metrics_5m"} {
+		for _, col := range []string{"power_min", "power_max", "power_avg", "power_last"} {
+			if err := s.ensureColumn(tbl, col, "REAL NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validateMetricTable(table string) (gpuTable string, err error) {
@@ -239,8 +256,9 @@ INSERT INTO %s (
 	node_id, gpu_uuid, gpu_name, bucket_ts,
 	util_min, util_max, util_avg, util_last,
 	temp_min, temp_max, temp_avg, temp_last,
+	power_min, power_max, power_avg, power_last,
 	mem_used_max, mem_total, sample_count
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(node_id, gpu_uuid, bucket_ts) DO UPDATE SET
 	gpu_name = excluded.gpu_name,
 	util_min = MIN(util_min, excluded.util_min),
@@ -251,6 +269,10 @@ ON CONFLICT(node_id, gpu_uuid, bucket_ts) DO UPDATE SET
 	temp_max = MAX(temp_max, excluded.temp_max),
 	temp_avg = (temp_avg * sample_count + excluded.temp_avg * excluded.sample_count) / (sample_count + excluded.sample_count),
 	temp_last = excluded.temp_last,
+	power_min = MIN(power_min, excluded.power_min),
+	power_max = MAX(power_max, excluded.power_max),
+	power_avg = (power_avg * sample_count + excluded.power_avg * excluded.sample_count) / (sample_count + excluded.sample_count),
+	power_last = excluded.power_last,
 	mem_used_max = MAX(mem_used_max, excluded.mem_used_max),
 	mem_total = excluded.mem_total,
 	sample_count = sample_count + excluded.sample_count`, gpuTable)
@@ -258,6 +280,7 @@ ON CONFLICT(node_id, gpu_uuid, bucket_ts) DO UPDATE SET
 		nodeID, g.UUID, g.Name, bucketTS,
 		g.UtilMin, g.UtilMax, g.UtilAvg, g.UtilLast,
 		g.TempMin, g.TempMax, g.TempAvg, g.TempLast,
+		g.PowerMin, g.PowerMax, g.PowerAvg, g.PowerLast,
 		g.MemUsedMax, g.MemTotalMiB, g.SampleCount,
 	)
 	return err
@@ -294,7 +317,7 @@ FROM %s WHERE node_id = ? AND bucket_ts >= ? ORDER BY bucket_ts ASC`, table),
 	}
 
 	gRows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
-SELECT bucket_ts, gpu_uuid, gpu_name, util_min, util_max, util_avg, util_last, temp_min, temp_max, temp_avg, temp_last, mem_used_max, mem_total, sample_count
+SELECT bucket_ts, gpu_uuid, gpu_name, util_min, util_max, util_avg, util_last, temp_min, temp_max, temp_avg, temp_last, power_min, power_max, power_avg, power_last, mem_used_max, mem_total, sample_count
 FROM %s WHERE node_id = ? AND bucket_ts >= ? ORDER BY bucket_ts ASC, gpu_uuid ASC`, gpuTable),
 		nodeID, sinceTS,
 	)
@@ -306,7 +329,7 @@ FROM %s WHERE node_id = ? AND bucket_ts >= ? ORDER BY bucket_ts ASC, gpu_uuid AS
 	for gRows.Next() {
 		var ts int64
 		var g GPUAggregatedPoint
-		if err := gRows.Scan(&ts, &g.UUID, &g.Name, &g.UtilMin, &g.UtilMax, &g.UtilAvg, &g.UtilLast, &g.TempMin, &g.TempMax, &g.TempAvg, &g.TempLast, &g.MemUsedMax, &g.MemTotalMiB, &g.SampleCount); err != nil {
+		if err := gRows.Scan(&ts, &g.UUID, &g.Name, &g.UtilMin, &g.UtilMax, &g.UtilAvg, &g.UtilLast, &g.TempMin, &g.TempMax, &g.TempAvg, &g.TempLast, &g.PowerMin, &g.PowerMax, &g.PowerAvg, &g.PowerLast, &g.MemUsedMax, &g.MemTotalMiB, &g.SampleCount); err != nil {
 			return nil, err
 		}
 		if idx, ok := byTS[ts]; ok {

@@ -65,6 +65,7 @@ type NodeRecord struct {
 	TrafficWarnPercent float64         `json:"traffic_warn_percent"`
 	TrafficCritPercent float64         `json:"traffic_crit_percent"`
 	PanelVisibility    map[string]bool `json:"panel_visibility,omitempty"`
+	PanelOrder         []string        `json:"panel_order,omitempty"`
 	Hostname           string          `json:"hostname"`
 	OS                 string  `json:"os"`
 	Arch               string  `json:"arch"`
@@ -519,24 +520,36 @@ func decodePanelVisibility(raw string) map[string]bool {
 	return m
 }
 
+func decodePanelOrder(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var order []string
+	if err := json.Unmarshal([]byte(raw), &order); err != nil || len(order) == 0 {
+		return nil
+	}
+	return order
+}
+
 func (s *Store) GetNode(ctx context.Context, nodeID string) (*NodeRecord, error) {
 	var n NodeRecord
 	var revoked sql.NullInt64
 	var trafficEnabled int
 	var trafficOffsetBytes int64
 	var panelVisRaw string
+	var panelOrderRaw string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, name, group_name, public_key, ssh_mode, ssh_username, ssh_target_host, ssh_target_port,
 		        traffic_enabled, traffic_iface, traffic_billing_mode, traffic_reset_day, traffic_quota_gb,
 		        traffic_offset_bytes, traffic_offset_cycle, traffic_warn_percent, traffic_crit_percent,
-		        panel_visibility, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
+		        panel_visibility, panel_order, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
 		 FROM nodes WHERE id = ?`,
 		nodeID,
 	).Scan(
 		&n.ID, &n.Name, &n.GroupName, &n.PublicKey, &n.SSHMode, &n.SSHUsername, &n.SSHTargetHost, &n.SSHTargetPort,
 		&trafficEnabled, &n.TrafficIface, &n.TrafficBillingMode, &n.TrafficResetDay, &n.TrafficQuotaGB,
 		&trafficOffsetBytes, &n.TrafficOffsetCycle, &n.TrafficWarnPercent, &n.TrafficCritPercent,
-		&panelVisRaw, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked,
+		&panelVisRaw, &panelOrderRaw, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -549,6 +562,7 @@ func (s *Store) GetNode(ctx context.Context, nodeID string) (*NodeRecord, error)
 		n.TrafficOffsetBytes = uint64(trafficOffsetBytes)
 	}
 	n.PanelVisibility = decodePanelVisibility(panelVisRaw)
+	n.PanelOrder = decodePanelOrder(panelOrderRaw)
 	if revoked.Valid {
 		v := revoked.Int64
 		n.RevokedAt = &v
@@ -561,7 +575,7 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeRecord, error) {
 		`SELECT id, name, group_name, public_key, ssh_mode, ssh_username, ssh_target_host, ssh_target_port,
 		        traffic_enabled, traffic_iface, traffic_billing_mode, traffic_reset_day, traffic_quota_gb,
 		        traffic_offset_bytes, traffic_offset_cycle, traffic_warn_percent, traffic_crit_percent,
-		        panel_visibility, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
+		        panel_visibility, panel_order, hostname, os, arch, agent_version, created_at, last_seen_at, revoked_at
 		 FROM nodes ORDER BY group_name, name, id`,
 	)
 	if err != nil {
@@ -576,11 +590,12 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeRecord, error) {
 		var trafficEnabled int
 		var trafficOffsetBytes int64
 		var panelVisRaw string
+		var panelOrderRaw string
 		if err := rows.Scan(
 			&n.ID, &n.Name, &n.GroupName, &n.PublicKey, &n.SSHMode, &n.SSHUsername, &n.SSHTargetHost, &n.SSHTargetPort,
 			&trafficEnabled, &n.TrafficIface, &n.TrafficBillingMode, &n.TrafficResetDay, &n.TrafficQuotaGB,
 			&trafficOffsetBytes, &n.TrafficOffsetCycle, &n.TrafficWarnPercent, &n.TrafficCritPercent,
-			&panelVisRaw, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked,
+			&panelVisRaw, &panelOrderRaw, &n.Hostname, &n.OS, &n.Arch, &n.AgentVersion, &n.CreatedAt, &n.LastSeenAt, &revoked,
 		); err != nil {
 			return nil, err
 		}
@@ -589,6 +604,7 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeRecord, error) {
 			n.TrafficOffsetBytes = uint64(trafficOffsetBytes)
 		}
 		n.PanelVisibility = decodePanelVisibility(panelVisRaw)
+		n.PanelOrder = decodePanelOrder(panelOrderRaw)
 		if revoked.Valid {
 			v := revoked.Int64
 			n.RevokedAt = &v

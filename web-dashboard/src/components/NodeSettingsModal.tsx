@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Server, Terminal, Activity, LayoutGrid } from 'lucide-react';
 import {
   api,
-  isPanelVisible,
+  getOrderedVisiblePanels,
   NODE_PANEL_OPTIONS,
   type NodePanelKey,
   type NodeView,
+  type PanelVisibility,
   type TrafficBillingMode,
 } from '../lib/api';
 import { Button } from './ui/button';
@@ -71,13 +72,9 @@ export function NodeSettingsModal({ node, onClose, onSaved }: NodeSettingsModalP
     !isSpecialIface ? initialIface : '',
   );
 
-  const [panelVis, setPanelVis] = useState<Record<NodePanelKey, boolean>>(() => {
-    const init = {} as Record<NodePanelKey, boolean>;
-    for (const opt of NODE_PANEL_OPTIONS) {
-      init[opt.key] = isPanelVisible(node.panel_visibility, opt.key);
-    }
-    return init;
-  });
+  const [selectedPanels, setSelectedPanels] = useState<NodePanelKey[]>(() =>
+    getOrderedVisiblePanels(node.panel_visibility, node.panel_order),
+  );
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -182,6 +179,11 @@ export function NodeSettingsModal({ node, onClose, onSaved }: NodeSettingsModalP
       resolvedIface = ifaceSelect;
     }
 
+    const panelVis: PanelVisibility = {};
+    for (const opt of NODE_PANEL_OPTIONS) {
+      panelVis[opt.key] = selectedPanels.includes(opt.key);
+    }
+
     setSaving(true);
     try {
       await api.updateNodeSettings(node.id, {
@@ -200,6 +202,7 @@ export function NodeSettingsModal({ node, onClose, onSaved }: NodeSettingsModalP
         traffic_warn_percent: warnNum,
         traffic_crit_percent: critNum,
         panel_visibility: panelVis,
+        panel_order: selectedPanels,
       });
       onSaved();
       onClose();
@@ -441,42 +444,74 @@ export function NodeSettingsModal({ node, onClose, onSaved }: NodeSettingsModalP
           </p>
         </section>
 
-        {/* Section 4: Detail Panel Visibility */}
+        {/* Section 4: Detail Panel Visibility & Order */}
         <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200">
               <LayoutGrid className="h-3.5 w-3.5 text-sky-400" />
-              详情页面板显示
+              详情页面板显示与排序
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                const allOn = {} as Record<NodePanelKey, boolean>;
-                for (const opt of NODE_PANEL_OPTIONS) allOn[opt.key] = true;
-                setPanelVis(allOn);
-              }}
-              className="text-[11px] font-medium text-sky-500 hover:text-sky-400"
-            >
-              全部显示
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPanels((prev) => {
+                    const next = [...prev];
+                    for (const opt of NODE_PANEL_OPTIONS) {
+                      if (!next.includes(opt.key)) next.push(opt.key);
+                    }
+                    return next;
+                  });
+                }}
+                className="text-[11px] font-medium text-sky-500 hover:text-sky-400"
+              >
+                全部显示
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedPanels([])}
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-300"
+              >
+                全不选
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {NODE_PANEL_OPTIONS.map((opt) => (
-              <label
-                key={opt.key}
-                className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] transition hover:border-sky-500/40 dark:border-slate-800 dark:bg-slate-950/60"
-              >
-                <input
-                  type="checkbox"
-                  checked={panelVis[opt.key]}
-                  onChange={(e) =>
-                    setPanelVis((prev) => ({ ...prev, [opt.key]: e.target.checked }))
-                  }
-                  className="h-3.5 w-3.5 rounded border-slate-400 accent-sky-500"
-                />
-                <span>{opt.label}</span>
-              </label>
-            ))}
+            {NODE_PANEL_OPTIONS.map((opt) => {
+              const orderIdx = selectedPanels.indexOf(opt.key);
+              const checked = orderIdx !== -1;
+              return (
+                <label
+                  key={opt.key}
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[11px] transition ${
+                    checked
+                      ? 'border-sky-500/40 bg-sky-500/5 dark:border-sky-500/40 dark:bg-sky-500/10'
+                      : 'border-slate-200 bg-slate-50 hover:border-sky-500/40 dark:border-slate-800 dark:bg-slate-950/60'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedPanels((prev) =>
+                          prev.includes(opt.key)
+                            ? prev.filter((k) => k !== opt.key)
+                            : [...prev, opt.key],
+                        )
+                      }
+                      className="h-3.5 w-3.5 shrink-0 rounded border-slate-400 accent-sky-500"
+                    />
+                    <span className="truncate">{opt.label}</span>
+                  </span>
+                  {checked && (
+                    <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-sky-500/20 px-1 font-mono text-[10px] font-semibold text-sky-500 tabular-nums">
+                      {orderIdx + 1}
+                    </span>
+                  )}
+                </label>
+              );
+            })}
           </div>
         </section>
 

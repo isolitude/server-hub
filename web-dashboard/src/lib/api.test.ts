@@ -8,6 +8,7 @@ import {
   formatBytes,
   formatDuration,
   formatRate,
+  getOrderedVisiblePanels,
   isPanelVisible,
   mergeAggregatedSeries,
   mergeRawSeriesPoints,
@@ -88,6 +89,18 @@ describe('dashboard api helpers', () => {
     expect(isPanelVisible(undefined, 'nas')).toBe(true);
     expect(isPanelVisible({ nas: false }, 'nas')).toBe(false);
     expect(isPanelVisible({ nas: false }, 'gpu')).toBe(true);
+    expect(
+      getOrderedVisiblePanels(
+        { gpu: true, cpu_mem: true, network: false, traffic: false, ssh: false, plugins: false, nas: false, docker: false, mounts: false },
+        ['gpu', 'cpu_mem'],
+      ),
+    ).toEqual(['gpu', 'cpu_mem']);
+    expect(
+      getOrderedVisiblePanels(
+        { gpu: false, cpu_mem: false, network: false, traffic: false, ssh: false, plugins: false, nas: false, docker: false, mounts: false },
+        [],
+      ),
+    ).toEqual([]);
   });
 
   it('applies incremental node_update frames in-place or appends new nodes', () => {
@@ -181,6 +194,40 @@ describe('dashboard api helpers', () => {
       { timestamp: 21600, cpu_avg: 20 },
       { timestamp: 21660, cpu_avg: 35 },
       { timestamp: 21720, cpu_avg: 40 },
+    ]);
+  });
+
+  it('maps GPU util, power, and temperature into raw 15m series points', () => {
+    const report: TelemetryReport = {
+      protocol_version: 1,
+      node_id: 'spark-4',
+      timestamp: 200,
+      gpus: [
+        {
+          uuid: 'GPU-0468',
+          name: 'NVIDIA GB10',
+          util_percent: 95,
+          mem_total_mib: 0,
+          mem_used_mib: 0,
+          temp_c: 57,
+          power_w: 35,
+          power_limit_w: 0,
+        },
+      ],
+    };
+    const next = appendRawSeriesPoint([], report);
+    expect(next).toHaveLength(1);
+    expect(next[0].gpus).toEqual([
+      {
+        uuid: 'GPU-0468',
+        name: 'NVIDIA GB10',
+        util_percent: 95,
+        temp_c: 57,
+        power_w: 35,
+        power_limit_w: 0,
+        mem_used_mib: 0,
+        mem_total_mib: 0,
+      },
     ]);
   });
 });

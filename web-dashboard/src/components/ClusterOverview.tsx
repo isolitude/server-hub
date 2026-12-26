@@ -103,7 +103,7 @@ export function ClusterOverview({
           <Server className="mx-auto h-8 w-8 text-slate-400" />
           <div className="text-sm font-medium">暂无已注册节点</div>
           <p className="text-xs text-slate-500">
-            通过独立可信源安装验签 Agent 后，点击右上角「注册新节点」获取 15 分钟一次性凭证。
+            点击右上角「注册新节点」获取 15 分钟一次性注册凭证。
           </p>
         </Card>
       ) : (
@@ -229,7 +229,9 @@ export function ClusterOverview({
                           {g.name} ({g.uuid.slice(0, 12)}…)
                         </span>
                         <span className="shrink-0">
-                          {g.util_percent.toFixed(0)}% · {g.temp_c.toFixed(0)}°C
+                          {g.util_percent.toFixed(0)}%
+                          {g.power_w > 0 ? ` · ${g.power_w.toFixed(0)}W` : ''} ·{' '}
+                          {g.temp_c.toFixed(0)}°C
                         </span>
                       </div>
                     ))}

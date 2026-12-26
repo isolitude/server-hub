@@ -335,6 +335,7 @@ func TestNodeSettingsAndTrafficHTTPAPIs(t *testing.T) {
 
 	visResp := doJSON(t, adminClient, http.MethodPut, ts.URL+"/api/nodes/"+nodeID+"/settings", map[string]any{
 		"panel_visibility": map[string]bool{"nas": false, "plugins": false, "gpu": true},
+		"panel_order":      []string{"gpu", "cpu_mem", "gpu", "network"},
 	})
 	if visResp.StatusCode != http.StatusOK {
 		_ = visResp.Body.Close()
@@ -342,7 +343,15 @@ func TestNodeSettingsAndTrafficHTTPAPIs(t *testing.T) {
 	}
 	_ = visResp.Body.Close()
 
-	// Partial update omitting panel_visibility must preserve existing visibility flags.
+	badOrder := doJSON(t, adminClient, http.MethodPut, ts.URL+"/api/nodes/"+nodeID+"/settings", map[string]any{
+		"panel_order": []string{"gpu", "invalid_key"},
+	})
+	_ = badOrder.Body.Close()
+	if badOrder.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown panel_order key, got %d", badOrder.StatusCode)
+	}
+
+	// Partial update omitting panel_visibility and panel_order must preserve both.
 	partResp := doJSON(t, adminClient, http.MethodPut, ts.URL+"/api/nodes/"+nodeID+"/settings", map[string]any{
 		"group_name": "cloud-2",
 	})
@@ -362,6 +371,9 @@ func TestNodeSettingsAndTrafficHTTPAPIs(t *testing.T) {
 	}
 	if view.GroupName != "cloud-2" || view.PanelVisibility == nil || view.PanelVisibility["nas"] || view.PanelVisibility["plugins"] || !view.PanelVisibility["gpu"] {
 		t.Fatalf("expected panel_visibility preserved across partial update, got group=%s vis=%+v", view.GroupName, view.PanelVisibility)
+	}
+	if len(view.PanelOrder) != 3 || view.PanelOrder[0] != "gpu" || view.PanelOrder[1] != "cpu_mem" || view.PanelOrder[2] != "network" {
+		t.Fatalf("expected deduplicated panel_order [gpu cpu_mem network], got %+v", view.PanelOrder)
 	}
 
 	listResp, err := adminClient.Get(ts.URL + "/api/nodes")

@@ -45,12 +45,9 @@ export function RegisterNodeModal({ onClose }: RegisterNodeModalProps) {
   };
 
   return (
-    <Dialog title="注册新节点 (安装与注册解耦)" onClose={onClose}>
+    <Dialog title="注册新节点" onClose={onClose}>
       {!result ? (
         <form onSubmit={handleSubmit} className="space-y-4">
-          <p className="text-xs text-slate-500 leading-relaxed">
-            Hub 仅签发 15 分钟有效的一次性注册凭证，绝不下发安装脚本或覆盖节点本地安全策略。
-          </p>
           {error && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
               {error}

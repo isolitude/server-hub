@@ -82,12 +82,12 @@ func TestStage3AcceptanceHistoryRetentionNASDockerAndSilence(t *testing.T) {
 		{
 			NodeID: rr.NodeID, Timestamp: now.Add(-2 * time.Minute).Unix(),
 			Sys:  &proto.SysMetrics{CPUPercent: 10, MemPercent: 40},
-			GPUs: []proto.GPUMetric{{UUID: "GPU-X", Name: "4090", UtilPercent: 20, TempC: 50, MemUsedMiB: 1000, MemTotalMiB: 24576}},
+			GPUs: []proto.GPUMetric{{UUID: "GPU-X", Name: "4090", UtilPercent: 20, TempC: 50, PowerW: 120, MemUsedMiB: 1000, MemTotalMiB: 24576}},
 		},
 		{
 			NodeID: rr.NodeID, Timestamp: now.Add(-2*time.Minute + 10*time.Second).Unix(),
 			Sys:  &proto.SysMetrics{CPUPercent: 50, MemPercent: 60},
-			GPUs: []proto.GPUMetric{{UUID: "GPU-X", Name: "4090", UtilPercent: 80, TempC: 70, MemUsedMiB: 5000, MemTotalMiB: 24576}},
+			GPUs: []proto.GPUMetric{{UUID: "GPU-X", Name: "4090", UtilPercent: 80, TempC: 70, PowerW: 280, MemUsedMiB: 5000, MemTotalMiB: 24576}},
 		},
 		// Intentional gap at -1m -> must NOT be zero-filled!
 		{
@@ -112,7 +112,8 @@ func TestStage3AcceptanceHistoryRetentionNASDockerAndSilence(t *testing.T) {
 	if pts1m[0].CPUMin != 10 || pts1m[0].CPUMax != 50 || pts1m[0].CPUAvg != 30 || pts1m[0].CPULast != 50 || pts1m[0].SampleCount != 2 {
 		t.Fatalf("unexpected 1m CPU stats: %+v", pts1m[0])
 	}
-	if len(pts1m[0].GPUs) != 1 || pts1m[0].GPUs[0].UUID != "GPU-X" || pts1m[0].GPUs[0].TempMax != 70 {
+	if len(pts1m[0].GPUs) != 1 || pts1m[0].GPUs[0].UUID != "GPU-X" || pts1m[0].GPUs[0].TempMax != 70 ||
+		pts1m[0].GPUs[0].PowerMin != 120 || pts1m[0].GPUs[0].PowerMax != 280 || pts1m[0].GPUs[0].PowerAvg != 200 || pts1m[0].GPUs[0].PowerLast != 280 {
 		t.Fatalf("unexpected 1m GPU stats: %+v", pts1m[0].GPUs)
 	}
 

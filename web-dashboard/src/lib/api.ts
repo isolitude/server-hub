@@ -208,6 +208,31 @@ export function isPanelVisible(vis: PanelVisibility | undefined, key: NodePanelK
   return vis?.[key] !== false;
 }
 
+const VALID_PANEL_KEYS = new Set<NodePanelKey>(NODE_PANEL_OPTIONS.map((o) => o.key));
+
+export function getOrderedVisiblePanels(
+  vis: PanelVisibility | undefined,
+  order: NodePanelKey[] | undefined,
+): NodePanelKey[] {
+  const result: NodePanelKey[] = [];
+  const seen = new Set<NodePanelKey>();
+  if (order && order.length > 0) {
+    for (const k of order) {
+      if (VALID_PANEL_KEYS.has(k) && !seen.has(k) && isPanelVisible(vis, k)) {
+        seen.add(k);
+        result.push(k);
+      }
+    }
+  }
+  for (const opt of NODE_PANEL_OPTIONS) {
+    if (!seen.has(opt.key) && isPanelVisible(vis, opt.key)) {
+      seen.add(opt.key);
+      result.push(opt.key);
+    }
+  }
+  return result;
+}
+
 export interface NodeSettingsPayload {
   name: string;
   group_name: string;
@@ -224,6 +249,7 @@ export interface NodeSettingsPayload {
   traffic_warn_percent: number;
   traffic_crit_percent: number;
   panel_visibility?: PanelVisibility;
+  panel_order?: NodePanelKey[];
 }
 
 export interface NodeView {
@@ -245,6 +271,7 @@ export interface NodeView {
   traffic_warn_percent?: number;
   traffic_crit_percent?: number;
   panel_visibility?: PanelVisibility;
+  panel_order?: NodePanelKey[];
   hostname: string;
   os: string;
   arch: string;
@@ -255,6 +282,33 @@ export interface NodeView {
   status: NodeStatus;
   latest?: TelemetryReport;
   traffic?: TrafficSummary;
+}
+
+export interface GPUSeriesPoint {
+  uuid: string;
+  name?: string;
+  // Raw (15m) fields
+  util_percent?: number;
+  temp_c?: number;
+  power_w?: number;
+  power_limit_w?: number;
+  mem_used_mib?: number;
+  mem_total_mib?: number;
+  // Aggregated (1m / 5m) fields
+  util_min?: number;
+  util_max?: number;
+  util_avg?: number;
+  util_last?: number;
+  temp_min?: number;
+  temp_max?: number;
+  temp_avg?: number;
+  temp_last?: number;
+  power_min?: number;
+  power_max?: number;
+  power_avg?: number;
+  power_last?: number;
+  mem_used_max?: number;
+  sample_count?: number;
 }
 
 export interface SeriesPoint {
@@ -273,6 +327,7 @@ export interface SeriesPoint {
   net_rx_avg?: number;
   net_tx_avg?: number;
   sample_count?: number;
+  gpus?: GPUSeriesPoint[];
 }
 
 export interface SeriesResponse {
@@ -566,12 +621,26 @@ export function telemetryToSeriesPoint(report: TelemetryReport): SeriesPoint {
     rx += n.rx_bytes_per_s;
     tx += n.tx_bytes_per_s;
   }
+  const gpus: GPUSeriesPoint[] | undefined =
+    report.gpus && report.gpus.length > 0
+      ? report.gpus.map((g) => ({
+          uuid: g.uuid,
+          name: g.name,
+          util_percent: g.util_percent,
+          temp_c: g.temp_c,
+          power_w: g.power_w,
+          power_limit_w: g.power_limit_w,
+          mem_used_mib: g.mem_used_mib,
+          mem_total_mib: g.mem_total_mib,
+        }))
+      : undefined;
   return {
     timestamp: report.timestamp,
     cpu_percent: report.sys?.cpu_percent ?? 0,
     mem_percent: report.sys?.mem_percent ?? 0,
     net_rx_per_s: rx,
     net_tx_per_s: tx,
+    ...(gpus ? { gpus } : {}),
   };
 }
 

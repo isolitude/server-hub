@@ -98,6 +98,7 @@ type NodeSettingsUpdate struct {
 	TrafficWarnPercent *float64        `json:"traffic_warn_percent"`
 	TrafficCritPercent *float64        `json:"traffic_crit_percent"`
 	PanelVisibility    map[string]bool `json:"panel_visibility"`
+	PanelOrder         *[]string       `json:"panel_order"`
 }
 
 func (s *Store) migrateTraffic() error {
@@ -115,6 +116,7 @@ func (s *Store) migrateTraffic() error {
 		{"traffic_warn_percent", "REAL NOT NULL DEFAULT 80"},
 		{"traffic_crit_percent", "REAL NOT NULL DEFAULT 95"},
 		{"panel_visibility", "TEXT NOT NULL DEFAULT ''"},
+		{"panel_order", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, col := range columns {
 		if err := s.ensureColumn("nodes", col.name, col.def); err != nil {
@@ -306,6 +308,26 @@ func (s *Store) UpdateNodeSettings(ctx context.Context, nodeID string, upd NodeS
 		}
 	}
 
+	if upd.PanelOrder != nil {
+		seen := make(map[string]struct{}, len(*upd.PanelOrder))
+		cleaned := make([]string, 0, len(*upd.PanelOrder))
+		for _, k := range *upd.PanelOrder {
+			if _, ok := validPanelKeys[k]; !ok {
+				return nil, fmt.Errorf("invalid panel_order key %q", k)
+			}
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			cleaned = append(cleaned, k)
+		}
+		if len(cleaned) == 0 {
+			merged.PanelOrder = nil
+		} else {
+			merged.PanelOrder = cleaned
+		}
+	}
+
 	panelVisRaw := ""
 	if len(merged.PanelVisibility) > 0 {
 		b, err := json.Marshal(merged.PanelVisibility)
@@ -313,6 +335,14 @@ func (s *Store) UpdateNodeSettings(ctx context.Context, nodeID string, upd NodeS
 			return nil, fmt.Errorf("marshal panel_visibility: %w", err)
 		}
 		panelVisRaw = string(b)
+	}
+	panelOrderRaw := ""
+	if len(merged.PanelOrder) > 0 {
+		b, err := json.Marshal(merged.PanelOrder)
+		if err != nil {
+			return nil, fmt.Errorf("marshal panel_order: %w", err)
+		}
+		panelOrderRaw = string(b)
 	}
 
 	enabledInt := 0
@@ -325,13 +355,13 @@ func (s *Store) UpdateNodeSettings(ctx context.Context, nodeID string, upd NodeS
 			ssh_mode = ?, ssh_username = ?, ssh_target_host = ?, ssh_target_port = ?,
 			traffic_enabled = ?, traffic_iface = ?, traffic_billing_mode = ?, traffic_reset_day = ?,
 			traffic_quota_gb = ?, traffic_offset_bytes = ?, traffic_offset_cycle = ?,
-			traffic_warn_percent = ?, traffic_crit_percent = ?, panel_visibility = ?
+			traffic_warn_percent = ?, traffic_crit_percent = ?, panel_visibility = ?, panel_order = ?
 		 WHERE id = ?`,
 		merged.Name, merged.GroupName,
 		merged.SSHMode, merged.SSHUsername, merged.SSHTargetHost, merged.SSHTargetPort,
 		enabledInt, merged.TrafficIface, merged.TrafficBillingMode, merged.TrafficResetDay,
 		merged.TrafficQuotaGB, int64(merged.TrafficOffsetBytes), merged.TrafficOffsetCycle,
-		merged.TrafficWarnPercent, merged.TrafficCritPercent, panelVisRaw,
+		merged.TrafficWarnPercent, merged.TrafficCritPercent, panelVisRaw, panelOrderRaw,
 		nodeID,
 	)
 	if err != nil {

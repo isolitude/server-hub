@@ -27,6 +27,10 @@ type GPUAggregatedPoint struct {
 	TempMax     float64 `json:"temp_max"`
 	TempAvg     float64 `json:"temp_avg"`
 	TempLast    float64 `json:"temp_last"`
+	PowerMin    float64 `json:"power_min"`
+	PowerMax    float64 `json:"power_max"`
+	PowerAvg    float64 `json:"power_avg"`
+	PowerLast   float64 `json:"power_last"`
 	MemUsedMax  uint64  `json:"mem_used_max"`
 	MemTotalMiB uint64  `json:"mem_total_mib"`
 	SampleCount int     `json:"sample_count"`
@@ -60,6 +64,10 @@ type gpuAccum struct {
 	tempMax    float64
 	tempSum    float64
 	tempLast   float64
+	powerMin   float64
+	powerMax   float64
+	powerSum   float64
+	powerLast  float64
 	memUsedMax uint64
 	memTotal   uint64
 	count      int
@@ -129,6 +137,8 @@ func (a *hostAccum) add(report *proto.TelemetryReport) {
 				utilMax:  g.UtilPercent,
 				tempMin:  g.TempC,
 				tempMax:  g.TempC,
+				powerMin: g.PowerW,
+				powerMax: g.PowerW,
 				memTotal: g.MemTotalMiB,
 			}
 			a.gpus[g.UUID] = ga
@@ -145,12 +155,20 @@ func (a *hostAccum) add(report *proto.TelemetryReport) {
 			if g.TempC > ga.tempMax {
 				ga.tempMax = g.TempC
 			}
+			if g.PowerW < ga.powerMin {
+				ga.powerMin = g.PowerW
+			}
+			if g.PowerW > ga.powerMax {
+				ga.powerMax = g.PowerW
+			}
 		}
 		ga.name = g.Name
 		ga.utilSum += g.UtilPercent
 		ga.utilLast = g.UtilPercent
 		ga.tempSum += g.TempC
 		ga.tempLast = g.TempC
+		ga.powerSum += g.PowerW
+		ga.powerLast = g.PowerW
 		if g.MemUsedMiB > ga.memUsedMax {
 			ga.memUsedMax = g.MemUsedMiB
 		}
@@ -192,6 +210,10 @@ func (a *hostAccum) toPoint() AggregatedPoint {
 			TempMax:     ga.tempMax,
 			TempAvg:     ga.tempSum / float64(ga.count),
 			TempLast:    ga.tempLast,
+			PowerMin:    ga.powerMin,
+			PowerMax:    ga.powerMax,
+			PowerAvg:    ga.powerSum / float64(ga.count),
+			PowerLast:   ga.powerLast,
 			MemUsedMax:  ga.memUsedMax,
 			MemTotalMiB: ga.memTotal,
 			SampleCount: ga.count,
